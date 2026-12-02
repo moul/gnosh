@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
@@ -42,5 +45,36 @@ func TestResultModel(t *testing.T) {
 		if got := e.model(); got != want {
 			t.Errorf("%s: got %q, want %q", line, got, want)
 		}
+	}
+}
+
+func TestEngineVersion(t *testing.T) {
+	long := strings.Repeat("g", 100)
+	missing := filepath.Join(t.TempDir(), "no-such-gnosh")
+	for _, tc := range []struct {
+		name    string
+		version string
+		write   bool
+		want    string
+	}{
+		{"SWARM_GNOSH_VERSION wins", "v9.9.9", false, "v9.9.9"},
+		{"first line cut to 80 bytes", "", true, long[:80]},
+		{"gnoshctl missing", "", false, "gnosh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := missing
+			if tc.write {
+				bin = filepath.Join(t.TempDir(), "gnosh")
+				script := "#!/bin/sh\necho '" + long + "'\necho second line\n"
+				if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("SWARM_GNOSH_VERSION", tc.version)
+			t.Setenv("GNOSHCTL_BIN", bin)
+			if got := engineVersion(); got != tc.want {
+				t.Errorf("engineVersion() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
