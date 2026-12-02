@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -46,8 +47,18 @@ func run() error {
 	drv := flag.String("driver", "", "with -data: engine adapter executable (default: built-in simulator)")
 	engineID := flag.String("engine-id", "", "with -data: stable backend/profile identity (default sim-v1 for the simulator)")
 	workers := flag.Int("workers", 2, "with -data: maximum concurrent engine sessions")
-	seedDemo := flag.Bool("seed-demo", false, "with -data: submit the English demo roadmap when the store holds no mission, paced for the built-in simulator")
+	seedDemo := flag.Bool("seed-demo", false, "with -data: on an empty store, write a week of history and submit the English \"v2.0 launch\" programme, played by the built-in simulator and a scripted director")
+	demoSpeed := flag.Float64("demo-speed", 1, "with -seed-demo: divide every scripted duration by this factor")
+	demoSeed := flag.Int64("demo-seed", 2026, "with -seed-demo: seed of the synthetic history")
 	flag.Parse()
+	workersSet := false
+	flag.Visit(func(f *flag.Flag) { workersSet = workersSet || f.Name == "workers" })
+	if *seedDemo && !workersSet {
+		*workers = demo.Workers
+	}
+	if *demoSpeed <= 0 {
+		return errors.New("-demo-speed must be positive")
+	}
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flag.Arg(0))
 	}
@@ -67,6 +78,9 @@ func run() error {
 	if *seedDemo {
 		// The simulator runs as a child of this process and inherits the pacing.
 		if err := os.Setenv(demo.Env, "1"); err != nil {
+			return err
+		}
+		if err := os.Setenv(demo.SpeedEnv, strconv.FormatFloat(*demoSpeed, 'g', -1, 64)); err != nil {
 			return err
 		}
 		if *roadmap == "" {
@@ -93,8 +107,20 @@ func run() error {
 			return fmt.Errorf("data directory path too long for a Unix socket (%d bytes); use a shorter path", n)
 		}
 		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second, Log: logs}
+		fresh := false
 		if *seedDemo {
-			cfg.StuckAfter = demo.StuckAfter
+			cfg.StuckAfter = demo.StuckAfter(*demoSpeed)
+			if *drv == "" && (*engineID == "" || *engineID == "sim-v1") {
+				// The history is written before swarmd opens the store, so
+				// it replays like any journal; a store with state gets none.
+				if fresh = demo.Fresh(state); fresh {
+					n, err := demo.Backfill(state, "sim-v1", *demoSeed, time.Now())
+					if err != nil {
+						return fmt.Errorf("seed demo history: %w", err)
+					}
+					fmt.Fprintf(os.Stderr, "seed-demo: %d finished missions of the past week written\n", n)
+				}
+			}
 		}
 		if cfg.Driver == "" {
 			if cfg.Driver, err = os.Executable(); err != nil {
@@ -117,13 +143,20 @@ func run() error {
 		*socket = daemon.Socket(state)
 		fmt.Fprintf(os.Stderr, "swarmd: %s\n", *socket)
 		if *seedDemo {
-			n, err := demo.Seed(ctx, *socket)
-			if err != nil {
-				cancel()
-				<-daemonDone
-				return fmt.Errorf("seed demo: %w", err)
+			n := 0
+			if fresh || demo.Fresh(state) {
+				if n, err = demo.Seed(ctx, *socket); err != nil {
+					cancel()
+					<-daemonDone
+					return fmt.Errorf("seed demo: %w", err)
+				}
 			}
 			fmt.Fprintf(os.Stderr, "seed-demo: %d missions submitted\n", n)
+			// The director plays the people around the swarm: approvals,
+			// escalations and the missions a finding spawns.
+			go demo.Direct(ctx, *socket, *demoSpeed, func(level, mission, action, text string) {
+				logs.Logf(level, "director", mission, action, "", "%s", text)
+			})
 		}
 	}
 

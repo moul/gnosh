@@ -1,6 +1,7 @@
 package demo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -8,9 +9,68 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
+
+func TestProgrammeShape(t *testing.T) {
+	if len(Roadmaps) != 3 || len(Missions) != 12 {
+		t.Fatalf("%d roadmaps, %d missions", len(Roadmaps), len(Missions))
+	}
+	todos := 0
+	for _, mi := range Missions {
+		todos += len(mi.Steps)
+		if err := mi.Definition(); len(err.Actions) == 0 {
+			t.Fatalf("%s has no action", mi.ID)
+		}
+	}
+	if todos < 80 {
+		t.Fatalf("%d todos, want 80+", todos)
+	}
+	var meta struct {
+		Title      string
+		Objectives []Objective
+		Missions   []struct{ ID, Title string }
+	}
+	if err := json.Unmarshal(Roadmap(), &meta); err != nil || meta.Title != "v2.0 launch" {
+		t.Fatalf("roadmap: %v %q", err, meta.Title)
+	}
+	objectives := map[string]Objective{}
+	linked := map[string]bool{}
+	for _, o := range meta.Objectives {
+		objectives[o.ID] = o
+		for _, id := range o.Missions {
+			linked[id] = true
+		}
+	}
+	for _, set := range [][]Mission{Missions, Spawned, Backfilled} {
+		for _, mi := range set {
+			if !linked[mi.ID] {
+				t.Fatalf("mission %s has no objective", mi.ID)
+			}
+		}
+	}
+	if len(objectives["V2"].Requires) != 3 {
+		t.Fatal("the programme should require its three roadmaps")
+	}
+	for r, objs := range Roadmaps {
+		if _, ok := objectives[r]; !ok || len(objs) != 4 {
+			t.Fatalf("roadmap %s", r)
+		}
+	}
+	events := map[string]bool{}
+	for _, mi := range Missions {
+		for _, st := range mi.Steps {
+			events[st.Event] = true
+		}
+	}
+	for _, e := range []string{RateLimit, Die, GiveUp, Finding} {
+		if !events[e] {
+			t.Fatalf("no step plays %s", e)
+		}
+	}
+}
 
 func TestSeedIsIdempotent(t *testing.T) {
 	dir, err := os.MkdirTemp("", "sd-") // short path: Unix socket length limit
@@ -40,44 +100,113 @@ func TestSeedIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"docs-site": 5, "issue-triage": 4, "realm-leases": 6, "release-pipeline": 5}
-	if len(missions) != len(want) {
-		t.Fatalf("got %d missions", len(missions))
-	}
+	todos := 0
 	for _, m := range missions {
-		if len(m.Actions) != want[m.ID] {
-			t.Fatalf("%s: %d actions, want %d", m.ID, len(m.Actions), want[m.ID])
-		}
+		todos += len(m.Actions)
 	}
+	if len(missions) != 12 || todos < 80 {
+		t.Fatalf("got %d missions, %d todos", len(missions), todos)
+	}
+	_, head := store.Journal(0, "", 1)
 	if n, err := Seed(ctx, sock); err != nil || n != 0 {
 		t.Fatalf("second seed: %d %v", n, err)
 	}
-	if again, _ := store.List(); len(again) != len(want) || again[0].Revision != missions[0].Revision {
+	if _, again := store.Journal(0, "", 1); again != head {
 		t.Fatal("second seed changed the store")
 	}
 }
 
-func TestRoadmapCoversMissions(t *testing.T) {
-	var meta struct {
-		Title      string
-		Objectives []Objective
-		Missions   []struct{ ID, Title string }
+func TestBackfillReplaysAndIsDeterministic(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	var journals [][]byte
+	for range 2 {
+		dir := filepath.Join(t.TempDir(), "state")
+		n, err := Backfill(dir, "sim-v1", 7, now)
+		if err != nil || n != len(pastMissions) {
+			t.Fatalf("backfill: %d %v", n, err)
+		}
+		if n, err := Backfill(dir, "sim-v1", 7, now); err != nil || n != 0 {
+			t.Fatalf("second backfill: %d %v", n, err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "journal.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		journals = append(journals, b)
+		store, err := swarm.Open(dir, "sim-v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := store.Doctor(&swarm.Insight{})
+		for _, c := range d.Checks {
+			if c.Status != swarm.Green && c.ID != "lag" {
+				t.Fatalf("doctor %s: %s %s", c.ID, c.Status, c.Detail)
+			}
+		}
+		m := store.Metrics(8)
+		if m.Totals.Failed < 2 || m.Totals.Retries < 6 || m.Totals.Done < 40 || len(m.Samples) < 150 {
+			t.Fatalf("metrics: %+v, %d samples", m.Totals, len(m.Samples))
+		}
+		if first := m.Samples[0].At; now.Sub(first) < 6*24*time.Hour {
+			t.Fatalf("history starts %s", first)
+		}
+		mem, err := store.Mem("nightly-fuzz")
+		if err != nil || len(mem.Facts) == 0 || len(mem.Sessions) == 0 {
+			t.Fatalf("mem: %v %+v", err, mem)
+		}
+		store.Close()
 	}
-	if err := json.Unmarshal(Roadmap(), &meta); err != nil || meta.Title != "Q1 launch" || len(meta.Missions) != len(Missions) {
-		t.Fatalf("roadmap: %v %+v", err, meta)
+	if !bytes.Equal(journals[0], journals[1]) {
+		t.Fatal("same seed, different history")
 	}
-	linked := map[string]bool{}
-	for _, o := range meta.Objectives {
-		for _, id := range o.Missions {
-			linked[id] = true
+}
+
+func play(t *testing.T, label string) (swarm.Report, Execution, Notes) {
+	t.Helper()
+	mi, st, ok := Lookup(label)
+	if !ok {
+		t.Fatalf("no step %s", label)
+	}
+	dir := t.TempDir()
+	r, err := Play(dir, "0123abcd-0000-4000-8000-000000000000", mi, st, &FakeClock{T: time.Unix(0, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ex Execution
+	var n Notes
+	for name, v := range map[string]any{AttemptFile: &ex, MemFile: &n} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || json.Unmarshal(b, v) != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	for _, m := range Missions {
-		if !linked[m.ID] {
-			t.Fatalf("mission %s has no objective", m.ID)
-		}
-		if _, _, _, ok := Pace(m.ID + "/" + m.Steps[0].ID); !ok {
-			t.Fatalf("no pace for %s", m.ID)
-		}
+	if _, ok := Transient(dir); ok {
+		t.Fatal("transient error left behind")
+	}
+	return r, ex, n
+}
+
+func TestPlayScripts(t *testing.T) {
+	r, ex, n := play(t, "storage-migration/schema/backfill")
+	if r.Status != swarm.Succeeded || len(ex.Attempts) != 2 || ex.Attempts[0].Outcome != "lost" || ex.Attempts[0].ExitCode != 137 || ex.Attempts[0].Worker == ex.Attempts[1].Worker {
+		t.Fatalf("takeover: %+v", ex)
+	}
+	if len(n.Stack) != 0 || len(n.Popped) < 4 {
+		t.Fatalf("stack not popped: %+v", n)
+	}
+	r, ex, _ = play(t, "gas-benchmarks/harness/acquire-renew")
+	if r.Status != swarm.Succeeded || len(ex.Attempts) != 3 || ex.Attempts[0].Stderr == "" || ex.Retry.MaxAttempts != 4 {
+		t.Fatalf("rate limit: %+v", ex)
+	}
+	r, ex, _ = play(t, "release-pipeline/sign/upload-mirror")
+	if r.Status != swarm.Failed || len(ex.Attempts) != 4 || ex.Outcome != "failed" || r.Error == "" {
+		t.Fatalf("give up: %+v %+v", r, ex)
+	}
+	r, ex, n = play(t, "validator-research/synthesis")
+	if r.Status != swarm.Succeeded || len(ex.Attempts[0].Tools) == 0 || ex.Attempts[0].Output == "" {
+		t.Fatalf("research: %+v", ex)
+	}
+	if len(n.Facts) < 2 || n.Worker != "dov" {
+		t.Fatalf("research mem: %+v", n)
 	}
 }

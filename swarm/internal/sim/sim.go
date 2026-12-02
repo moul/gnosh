@@ -48,6 +48,13 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	dir := filepath.Join(j.Control, j.Key)
 	receipt := filepath.Join(dir, "receipt.json")
 	r, err := read(receipt)
+	if verb == "inspect" && err == nil && demo.Enabled() {
+		// A demo session in backoff, or whose worker died, answers with
+		// an error until it recovers: swarmd journals it and retries.
+		if msg, ok := demo.Transient(dir); ok {
+			return r, errors.New(msg)
+		}
+	}
 	if verb == "inspect" || !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}
@@ -100,15 +107,23 @@ func work(dir, key, label string) error {
 		return err
 	}
 	r := swarm.Report{Key: key, ID: "sim-" + key, Status: swarm.Running}
-	// A plausible mem for the console: the session's thought on its frame
-	// and the facts and rules of its mission, as a gnosh session keeps them.
-	if notes, ok := demo.Notes(label, r.ID); ok && demo.Enabled() {
-		if err := driver.Write(filepath.Join(dir, "mem.json"), notes); err != nil {
-			return err
-		}
+	mission, step, scripted := demo.Lookup(label)
+	scripted = scripted && demo.Enabled()
+	if scripted {
+		r.ID = demo.SessionID(step.Role, key)
 	}
 	if err := driver.Write(receipt, r); err != nil {
 		return err
+	}
+	if scripted {
+		// The demo script: attempts with tool calls and output, retries
+		// with backoff, a lost worker taken over, and a mem stack pushed
+		// and popped as the todo progresses.
+		final, err := demo.Play(dir, key, mission, step, demo.RealClock{Speed: demo.Speed()})
+		if err != nil {
+			return err
+		}
+		return driver.Write(receipt, final)
 	}
 	if os.Getenv("SWARM_SIM_MANUAL") == "1" {
 		released := false
@@ -124,13 +139,6 @@ func work(dir, key, label string) error {
 			r.Error = "fixture gate timed out"
 			return driver.Write(receipt, r)
 		}
-	} else if d, result, failure, ok := demo.Pace(label); ok && demo.Enabled() {
-		time.Sleep(d)
-		r.Status, r.Text, r.Error = swarm.Succeeded, result, failure
-		if failure != "" {
-			r.Status, r.Text = swarm.Failed, ""
-		}
-		return driver.Write(receipt, r)
 	} else {
 		time.Sleep(80 * time.Millisecond)
 	}

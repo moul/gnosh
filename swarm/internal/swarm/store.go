@@ -57,7 +57,7 @@ func Open(dir, engine string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("state directory is locked: %w", err)
 	}
-	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(720), now: time.Now}
+	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(4000), now: time.Now}
 	if err := s.load(engine); err != nil {
 		s.Close()
 		return nil, err
