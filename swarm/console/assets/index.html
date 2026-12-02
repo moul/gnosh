@@ -3,28 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Swarm Console</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23192420'/%3E%3Cpath d='m7 13 9-5 9 5-9 5zm0 6 9 5 9-5' fill='none' stroke='%23d2ef9b' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23172829'/%3E%3Cpath d='m5 17 7-11h7l-7 11zm7 8 8-13h7l-8 13z' fill='%239cebc7'/%3E%3C/svg%3E">
   <script>try{var t=localStorage.getItem("swarm-theme");document.documentElement.dataset.theme=t==="dark"||t==="light"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}catch(e){}</script>
   <style>/* SWARM_STYLE */</style>
 </head>
 <body>
   <a class="skip" href="#main" onclick="document.getElementById('main').focus();return false">Skip to content</a>
-  <div class="shell">
-    <aside class="rail">
-      <div class="brand"><svg viewBox="0 0 38 38" aria-hidden="true"><rect width="38" height="38" rx="10" fill="#d2ef9b"/><g fill="none" stroke="#1b2c21" stroke-width="2.6" stroke-linejoin="round"><path d="m7 15 12-7 12 7-12 7z"/><path d="m7 20 12 7 12-7m-24 5 12 7 12-7" transform="translate(0 -1)"/></g></svg><span>Swarm<span class="brand-sub">Console</span></span></div>
-      <nav id="nav" aria-label="Main navigation"></nav>
-      <div class="rail-bottom"><span class="over">Data source</span><strong id="source-name">Connecting…</strong><span id="source-detail" class="rail-detail"></span><button hidden id="advance" class="rail-button" type="button"></button></div>
-    </aside>
-    <div class="workspace">
-      <header class="topbar"><div class="crumb"><svg class="crumb-logo" aria-hidden="true" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="1" y="1" width="14" height="14" rx="3"/><path d="M5 1v14"/></svg><span>Swarm</span><span class="slash">/</span><nav id="crumb" class="crumb-path" aria-label="Breadcrumb"><strong>Roadmap</strong></nav></div><div class="top-tools"><div class="link-state" id="link-state" role="status" aria-live="polite">Connecting…</div><button type="button" id="help-toggle" class="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button><button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle the theme"></button></div></header>
-      <main id="main" tabindex="-1"></main>
-      <footer id="footer"></footer>
-    </div>
-  </div>
+  <header class="mast"><div class="mast-inner">
+    <a class="wordmark" href="#/overview" aria-label="Swarm home"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#9cebc7"/><path d="m4 18 7-12h7l-7 12zm9 7 8-14h7l-8 14z" fill="#18312c"/></svg>Swarm</a>
+    <select hidden id="project-select" class="project-select" aria-label="Project"></select>
+    <nav id="nav" aria-label="Main navigation"></nav>
+    <div class="mast-tools"><span id="link-state" class="link-state" role="status">Connecting…</span><button id="theme-toggle" class="mast-tool" aria-label="Toggle theme"></button><button id="help-toggle" class="mast-tool" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button></div>
+  </div></header>
+  <main id="main" tabindex="-1"></main>
+  <footer><span id="source-name"></span><span id="source-detail"></span><button hidden id="advance" type="button"></button></footer>
   <div id="help-overlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="help-title"></div>
   <script type="application/json" id="fixture">/* SWARM_FIXTURE */</script>
   <script>/* SWARM_SCRIPT */</script>

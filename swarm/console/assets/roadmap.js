@@ -14,6 +14,7 @@ function graph(objectives, selected) {
   if(!levels||graphLayout==="list") return `<div class="goal-list">${objectives.map(o=>routeLink(["roadmap",o.id],
     `${metaId(o.id)}<strong>${esc(o.title)}</strong>${stateChip(objectiveState(o))}<small>${(o.requires||[]).length?"Requires "+esc(o.requires.join(", ")):"No prerequisite"}</small>`,
     "goal-list-row"+(selected.id===o.id?" chosen":""),`data-objective="${esc(o.id)}"`)).join("")}</div>`;
+  if(matchMedia("(max-width:680px)").matches)return `<div class="map-preview">${graphMini(true)}</div>`;
   const columns=Math.max(...levels.values())+1, groups=Array.from({length:columns},()=>[]);
   objectives.forEach(o=>groups[levels.get(o.id)].push(o));
   const rows=Math.max(...groups.map(g=>g.length));

@@ -5,7 +5,7 @@ const offline=fixture!==null;
 const sourceName=document.getElementById("source-name"),sourceDetail=document.getElementById("source-detail");
 const stateBar=document.getElementById("link-state"),advance=document.getElementById("advance");
 function statusDisplay(){
-  const title=offline?"Offline demo":online?"Live feed":failures?"Reconnecting…":"Connecting…";
+  const title=offline?"Offline demo":online?(model.source==="simulator"?"Demo feed":"Live feed"):failures?"Reconnecting…":"Connecting…";
   const klass=offline?"demo":online?"live":"stale";
   if(stateBar.dataset.mode!==klass || stateBar.textContent!==title){
     stateBar.dataset.mode=klass;stateBar.innerHTML=`<i></i><span>${esc(title)}</span>`;
@@ -16,46 +16,41 @@ function statusDisplay(){
   document.body.dataset.cursor=String(model.cursor);
   document.body.dataset.source=offline?"offline":model.source;
   if(offline){advance.hidden=false;advance.textContent=model.cursor===fixture.events.length?"Restart the demo":"Next event";}
-  const footer=document.getElementById("footer");
-  const label=offline?"Embedded synthetic journal":model.source==="daemon"?"Local Swarm API · read-only":"Synthetic journal · read-only";
-  footer.innerHTML=`<span>${icon("signal",13)} ${esc(label)}</span><span>${model.stream?`Cursor ${model.cursor}`:""}</span>`;
-}
-// crumbHTML is the breadcrumb of the top bar: Section / mission / todo, with links.
-function crumbHTML(section,parts){
-  const label={mission:"Missions",fleet:"Fleet",roadmap:"Roadmap",...sectionTitle}[section]||"Roadmap";
-  const segs=[[label,section==="mission"?hash("mission"):section==="todo"?hash("mission",parts[1]):hash(section)]];
-  const add=(text,href)=>{if(text)segs.push([text,href])};
-  if(section==="mission"){const m=model.missions.get(parts[1])||model.missions.get(lastMission);if(m){add(m.id,hash("mission",m.id));if(parts[3])add(parts[3],hash("mission",m.id,parts[2]||"mem",parts[3]))}}
-  else if(section==="todo"){segs[0]=["Missions",hash("mission")];add(parts[1],hash("mission",parts[1]));add(parts.slice(2).join("/"),todoHref(parts[1],parts.slice(2).join("/")))}
-  else if(section==="mem"){const r=memRoute(parts);add(r.mission,hash("mem",r.mission));add(r.session&&"session "+r.session.slice(0,12),hash("mem",r.mission,r.session));add(r.todo,hash("mem",r.mission,r.session||"all",r.todo));add(r.rev&&"rev "+r.rev,location.hash)}
-  else if(section==="history"){add(parts[1]&&parts[1]!=="all"&&parts[1],hash("history",parts[1]));add(parts[2]&&"rev "+parts[2]+(parts[3]?" to "+parts[3]:""),location.hash)}
-  else if(section==="log"){add(parts[1]&&(parts[1]==="line"?"line "+parts[2]:parts[1]+" "+(parts[2]||"")),location.hash)}
-  else if(section==="roadmap"&&parts[1])add(parts[1],hash("roadmap",parts[1]));
-  else if(parts[1])add(parts.slice(1).join("/").slice(0,40),location.hash);
-  return segs.map(([text,href],i)=>i===segs.length-1?`<strong>${esc(text)}</strong>`:`<a href="${esc(href)}">${esc(text)}</a><span class="slash">/</span>`).join("");
 }
 function render(){
-  const parts=readRoute(), section=parts[0]==="mission"?"mission":parts[0]==="fleet"?"fleet":insightSections.includes(parts[0])?parts[0]:"roadmap";
+  const parts=readRoute(), section=parts[0];
   const main=document.getElementById("main"), focused=document.activeElement;
+  const sameRoute=main.dataset.route===location.hash;
+  main.dataset.route=location.hash;
+  main.dataset.section=section;
   const href=focused?.getAttribute("href"),focusKey=focused?.dataset.layout||focused?.dataset.filter;
   const focusID=focused?.id;
   // Keep the caret of a search box and the scroll of scrollable boxes across renders.
   let caret=null;
   try{if(focusID&&typeof focused.selectionStart==="number")caret=[focused.selectionStart,focused.selectionEnd]}catch{}
+  const openQueues=[...main.querySelectorAll("details[data-queue][open]")].map(el=>el.dataset.queue);
   const scrolls=[...main.querySelectorAll("[data-keep-scroll][id]")].map(el=>[el.id,el.scrollTop,el.scrollLeft]);
   if(!model.stream)main.innerHTML=hero("Swarm Console","")+empty(failures?"Waiting for the daemon. The console reconnects automatically.":"Loading the feed…");
   else {
     if(!lastMission)lastMission=entries(model.missions).find(m=>missionState(m)==="active")?.id||entries(model.missions)[0]?.id;
-    main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():insightSections.includes(section)?insightView(parts):roadmapView(parts);
+    main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():insightSections.includes(section)?insightView(parts):section==="roadmap"?roadmapView(parts):hero("Page unavailable","")+routeLink(["overview"],"Return home","secondary");
+  }
+  if(matchMedia("(max-width:680px)").matches){
+    for(const table of main.querySelectorAll(".table-wrap table")){
+      const headers=Array.from(table.tHead?.rows[0]?.cells||[],cell=>cell.textContent.trim());
+      for(const row of table.tBodies[0]?.rows||[]){
+        for(const cell of row.cells)cell.dataset.column=headers[cell.cellIndex]||"";
+      }
+    }
   }
   renderNav(section);statusDisplay();
-  for(const [id,top,left] of scrolls){const el=document.getElementById(id);if(el){el.scrollTop=top;el.scrollLeft=left}}
+  if(sameRoute)for(const [id,top,left] of scrolls){const el=document.getElementById(id);if(el){el.scrollTop=top;el.scrollLeft=left}}
+  if(sameRoute)for(const el of main.querySelectorAll("details[data-queue]"))el.open=openQueues.includes(el.dataset.queue);
   if(section==="graph")bindExplorer();
   const box=document.getElementById("log-box");
   if(box&&insight.log.follow&&!(section==="log"&&parts[1]==="line"))box.scrollTop=box.scrollHeight;
   if(model.stream&&insightSections.includes(section)&&!offline)insightAfterRender(section,parts);
   const label={mission:"Missions",fleet:"Fleet",roadmap:"Roadmap",...sectionTitle}[section];
-  document.getElementById("crumb").innerHTML=crumbHTML(section,parts);
   document.title=`${document.querySelector("h1")?.textContent || label} · Swarm`;
   if(focused && !focused.isConnected){
     const same=focusID&&document.getElementById(focusID)||(href?[...document.querySelectorAll("a[href]")].find(a=>a.getAttribute("href")===href):focusKey?[...document.querySelectorAll("button")].find(b=>(b.dataset.layout||b.dataset.filter)===focusKey):null);
@@ -100,13 +95,10 @@ document.addEventListener("click",event=>{
   if(el)copyFrom(b,el.textContent,el);
 });
 // ---------------------------------------------------------------- keyboard
-const goKeys={o:"overview",r:"roadmap",m:"mission",f:"fleet",e:"mem",g:"graph",h:"history",l:"log",x:"metrics",d:"doctor"};
-const keyHelp=[["g then o","Overview"],["g then r","Roadmap"],["g then m","Missions"],["g then f","Fleet"],["g then e","Mem"],["g then g","Graph"],["g then h","History"],["g then l","Log"],["g then x","Metrics"],["g then d","Doctor"],["/","Focus the search box of the page"],["j / k","Next / previous row"],["Enter","Open the chosen row"],["t","Toggle the dark or light theme"],["?","Show or hide this help"],["Esc","Close the help, leave a field"]];
+const goKeys={o:"overview",i:"timeline",r:"roadmap",m:"mission",f:"fleet",e:"mem",g:"graph",h:"history",l:"log",x:"metrics",d:"doctor"};
+const keyHelp=[["g then o","Home"],["g then i","Timeline"],["＋ / −","Zoom the graph"],["0","Fit the graph"],["Esc","Up one graph level"],["g then r","Roadmap"],["g then m","Missions"],["g then f","Fleet"],["g then e","Mem"],["g then g","Graph"],["g then h","History"],["g then l","Log"],["g then x","Metrics"],["g then d","Doctor"],["/","Focus the search box of the page"],["j / k","Next / previous row"],["Enter","Open the chosen row"],["t","Toggle the dark or light theme"],["?","Show or hide this help"],["Esc","Close the help, leave a field"]];
 let goPending=0,kbIndex=-1;
 function sectionHash(key){
-  const extra=navExtra.find(e=>e[0]===key);
-  if(extra)return navHref(extra[2]??[key]);
-  if(key==="overview")return hash("roadmap");
   if(key==="mission")return hash("mission",lastMission);
   return hash(key);
 }
@@ -115,7 +107,7 @@ function toggleHelp(force){
   if(!o)return;
   const show=force??o.hidden;
   if(show){o.innerHTML=`<div class="help-card" role="document"><div class="panel-head"><h2 id="help-title">${icon("keyboard")}Keyboard shortcuts</h2><button type="button" class="secondary small" data-help-close>Close</button></div><dl class="keys">${keyHelp.map(([k,d])=>`<dt>${k.split(" ").map(p=>p==="then"||p==="/"&&k!=="/"?`<span>${p}</span>`:`<kbd>${esc(p)}</kbd>`).join(" ")}</dt><dd>${esc(d)}</dd>`).join("")}</dl></div>`;o.hidden=false;o.querySelector("[data-help-close]").focus()}
-  else o.hidden=true;
+  else {o.hidden=true;document.getElementById("help-toggle").focus()}
 }
 document.getElementById("help-overlay")?.addEventListener("click",e=>{if(e.target.id==="help-overlay"||e.target.closest("[data-help-close]"))toggleHelp(false)});
 document.getElementById("help-toggle")?.addEventListener("click",()=>toggleHelp());
@@ -136,10 +128,15 @@ document.addEventListener("keydown",e=>{
     const o=document.getElementById("help-overlay");
     if(o&&!o.hidden){toggleHelp(false);e.preventDefault()}
     else if(typing)e.target.blur();
+    else if(document.querySelector(".more-nav[open]"))document.querySelector(".more-nav").open=false;
+    else if(readRoute()[0]==="graph"&&readRoute().length>1)location.hash=graphScene().up;
     else if(kbIndex>=0){kbIndex=-1;document.querySelectorAll(".kb-focus").forEach(el=>el.classList.remove("kb-focus"))}
     return;
   }
-  if(typing)return;
+  if(typing||!document.getElementById("help-overlay").hidden)return;
+  if(readRoute()[0]==="graph"&&["0","=","+","-"].includes(e.key)){
+    e.preventDefault();graphControl(e.key==="0"?"fit":e.key==="-"?"out":"in");return;
+  }
   if(goPending){
     clearTimeout(goPending);goPending=0;
     if(goKeys[e.key]){e.preventDefault();location.hash=sectionHash(goKeys[e.key]);return}
@@ -172,6 +169,7 @@ document.addEventListener("change",event=>{
   if(event.target.id==="mission-select")location.hash=hash("mission",event.target.value);
 });
 window.addEventListener("hashchange",()=>{kbIndex=-1;render();window.scrollTo(0,0);refreshInsight()});
+let nextProjectList=0;
 async function poll(){
   try{
     const params=new URLSearchParams({after:String(needsReset?0:model.cursor),stream:needsReset?"":model.stream});
@@ -180,14 +178,20 @@ async function poll(){
     const batch=await response.json();
     const before=model.cursor,stream=model.stream;
     try{model=applyBatch(model,batch);}catch(error){needsReset=true;throw error;}
+    if(batch.source==="daemon" && Date.now()>=nextProjectList){
+      nextProjectList=Date.now()+15000;
+      await projectSwitcher();
+    }
     const refresh=!online||batch.reset||before!==model.cursor||stream!==model.stream;
     online=true;failures=0;needsReset=false;
-    if(refresh)render();else statusDisplay();
+    if(refresh)renderSoon();else statusDisplay();
+    if(!stream)refreshInsight();
   }catch{
     online=false;failures++;
-    if(!model.stream&&failures===1)render();else statusDisplay();
+    if(failures===1)renderSoon();else statusDisplay();
   }
   setTimeout(poll,Math.min(5000,700*2**Math.min(failures,3)));
 }
+matchMedia("(max-width:680px)").addEventListener("change",()=>render());
 if(offline)replay(fixture.initial,true);
 else{render();poll();refreshInsight();}

@@ -7,8 +7,9 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
-	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
 // Include the operator controls in the existing read-only feed. Older
@@ -16,7 +17,7 @@ import (
 func appendAutopilot(r *http.Request, client *http.Client, events []event) ([]event, error) {
 	path := scope(r, "/v1/autopilot/status")
 	if r.PathValue("project") == "" {
-		path = "/v1/p/demo/autopilot/status"
+		path = "/v1/p/" + swarm.DefaultProject + "/autopilot/status"
 	}
 	req, err := http.NewRequestWithContext(r.Context(), "GET", "http://swarm"+path, nil)
 	if err != nil {
@@ -33,10 +34,7 @@ func appendAutopilot(r *http.Request, client *http.Client, events []event) ([]ev
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("read autopilot: %s", resp.Status)
 	}
-	var status struct {
-		Controls map[string]autopilot.Control                        `json:"controls"`
-		Waiting  []struct{ Mission, ID, Kind, Prompt, Since string } `json:"waiting_on_human"`
-	}
+	var status controlStatus
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&status); err != nil {
 		return nil, err
 	}
@@ -45,7 +43,7 @@ func appendAutopilot(r *http.Request, client *http.Client, events []event) ([]ev
 		events = append(events, event{Seq: len(events) + 1, ID: key, Kind: "autopilot", Mission: c.Mission, State: c.Mode, Reason: c.Reason})
 	}
 	for _, h := range status.Waiting {
-		events = append(events, event{Seq: len(events) + 1, ID: h.ID, Kind: "decision", Mission: h.Mission, Frame: h.ID, State: "waiting", At: h.Since, Title: h.Kind, Detail: h.Prompt})
+		events = append(events, event{Seq: len(events) + 1, ID: h.ID, Kind: "decision", Mission: h.Mission, Frame: h.ID, State: "waiting", At: h.Since.Format(time.RFC3339Nano), Title: h.ID, Detail: h.Prompt})
 	}
 	return events, nil
 }

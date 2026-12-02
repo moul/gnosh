@@ -85,6 +85,7 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 	// Every view route exists unscoped (the default project) and scoped
 	// to a project: /console/v1/p/{project}/...
 	for _, base := range []string{"/console/v1", "/console/v1/p/{project}"} {
+		controlRoutes(mux, base, client, get)
 		insightProjectRoutes(mux, cfg, base, client, proxy, fixed, sendJSON, get, func(project string) *doctorHistory {
 			historyMu.Lock()
 			defer historyMu.Unlock()

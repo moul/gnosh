@@ -8,8 +8,9 @@ const {pathToFileURL} = require("node:url");
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const {once} = require("node:events");
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const bin = name => path.resolve(".work", name);
-const shot = name => path.resolve(".work", name+".png");
+const workDir = process.env.SWARM_BROWSER_WORK || ".work";
+const bin = name => path.resolve(workDir, name);
+const shot = name => path.resolve(process.env.SWARM_UX_DIR || workDir, name+".png");
 
 function socketRequest(socket, method, route, payload) {
   return new Promise((resolve,reject) => {
@@ -54,39 +55,128 @@ async function retry(check) {
     const errors=[];
     page.on("pageerror",error=>errors.push(String(error)));
     const visible = locator => locator.waitFor({state:"visible",timeout:10000});
-    const capture = async name=>{await page.evaluate(()=>document.fonts.ready);await page.screenshot({path:shot(name),fullPage:true,animations:"disabled"})};
-    await page.goto(pathToFileURL(bin("demo.html")).href);
+    await fs.mkdir(path.dirname(shot("home")),{recursive:true});
+    const demo=pathToFileURL(bin("demo.html")).href;
+    async function menu(view,label){
+      await view.locator(".more-nav summary").click();
+      await view.locator(".more-nav").getByRole("link",{name:label,exact:true}).click();
+    }
+    const fitPhone=async view=>{
+      assert.ok(await view.evaluate(()=>document.documentElement.scrollWidth<=390),"Overflow on "+view.url());
+    };
+    for(const device of ["desktop","phone"]){
+      const phone=device==="phone";
+      const view=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1360,height:900},
+        isMobile:phone,hasTouch:phone,colorScheme:phone?"dark":"light"});
+      view.on("pageerror",error=>errors.push(String(error)));
+      const capture=async name=>{
+        if(phone)await fitPhone(view);
+        await view.evaluate(()=>document.fonts.ready);
+        await view.screenshot({path:shot(device+"-"+name),animations:"disabled"});
+      };
+      await view.goto(demo);
+      await visible(view.getByRole("heading",{name:"Control room"}));
+      assert.ok(await view.getByRole("button",{name:"Pause swarm"}).isDisabled());
+      await capture("home");
+      await view.locator("#nav").getByRole("link",{name:"Graph",exact:true}).click();
+      await visible(view.locator("#map-svg"));
+      await capture("programme");
+      await view.locator('#map-world a[href="#/graph/%40roadmap"]').click();
+      await visible(view.getByRole("heading",{name:"Qualification of the v2 release",exact:true}));
+      await capture("roadmap");
+      await view.locator('#map-world a[href="#/graph/MIS-02"]').click();
+      await visible(view.getByRole("heading",{name:"Journal compatibility",exact:true}));
+      await capture("mission");
+      const scale=()=>view.locator("#map-scale").textContent();
+      const fitted=await scale();
+      await view.getByRole("button",{name:"Zoom in",exact:true}).click();
+      assert.notEqual(await scale(),fitted);
+      await view.keyboard.press("0");
+      assert.equal(await scale(),fitted);
+      const svg=view.locator("#map-svg"),box=await svg.boundingBox();
+      const transform=()=>view.locator("#map-world").getAttribute("transform");
+      const prior=await transform();
+      if(phone){
+        const cdp=await view.context().newCDPSession(view);
+        const x=box.x+box.width/2,y=box.y+box.height/2;
+        for(const [type,span] of [["touchStart",25],["touchMove",55],["touchEnd",0]]){
+          const touchPoints=span?[{x:x-span,y,id:1},{x:x+span,y,id:2}]:[];
+          await cdp.send("Input.dispatchTouchEvent",{type,touchPoints});
+        }
+        await cdp.detach();
+        assert.notEqual(await scale(),fitted,"pinch zoom");
+      }else{
+        await view.mouse.move(box.x+22,box.y+80);
+        await view.mouse.down();
+        await view.mouse.move(box.x+65,box.y+100,{steps:4});
+        await view.mouse.up();
+        assert.notEqual(await transform(),prior,"pointer pan");
+      }
+      await view.getByRole("button",{name:"Fit",exact:true}).click();
+      await view.keyboard.press("/");
+      const search=view.getByRole("searchbox",{name:"Find a node"});
+      await search.fill("Compare the readings");
+      await search.press("Enter");
+      await visible(view.locator("#node-panel"));
+      await view.locator('#node-panel a[href$="/attempt/1"]').click();
+      await visible(view.getByRole("heading",{name:"Attempt 1",exact:true}).first());
+      await capture("node-panel");
+      await visible(view.locator("#node-panel").getByText("Comparing the historical entries."));
+      await view.keyboard.press("Escape");
+      assert.ok(view.url().endsWith("/graph/MIS-02/verify"));
+      await view.goto(demo+"#/timeline/30");
+      await visible(view.getByRole("heading",{name:"Accept the manifest validator?"}));
+      await capture("timeline");
+      await view.getByRole("slider").focus();
+      await view.getByRole("slider").press("Home");
+      assert.ok(view.url().endsWith("/timeline/1"));
+      await view.getByRole("button",{name:"Next event",exact:true}).first().click();
+      await visible(view.getByRole("heading",{name:"Freeze the reference"}));
+      await view.getByRole("link",{name:"Open in graph"}).click();
+      await visible(view.getByRole("heading",{name:"Freeze the reference"}).first());
+      await view.goto(demo+"#/graph/MIS-03/lint");
+      await view.locator("#node-panel").getByRole("link",{name:"The internal linter is missing",exact:true}).first().click();
+      await visible(view.locator("#node-panel").getByText(/acceptance runner has the manifest validator/));
+      await view.close();
+    }
+
+    await page.goto(demo+"#/roadmap");
+    // A completed parent must never hide a failed required child, even in
+    // old feeds that omit the aggregate or recorded a stale aggregate.
+    assert.deepEqual(await page.evaluate(()=>{
+      const m={frames:new Map([["parent",{state:"done"}],["parent/child",{parent:"parent",state:"failed"}]]),runs:new Map(),decisions:new Map()};
+      return [missionState(m),missionState({...m,state:"done"})];
+    }),["failed","failed"]);
+    // Existing entity links and the offline journal still work.
     await visible(page.getByRole("heading",{name:"Objective graph"}));
     assert.equal(await page.locator(".edges>path").count(),4);
-    await page.locator('[data-objective="OBJ-04"]').click();
-    await visible(page.locator(".inspector").getByText("Blocked"));
     await page.locator('[data-objective="OBJ-02"]').click();
-    await capture("roadmap");
     await page.getByRole("link",{name:"Open the mission"}).click();
-    await visible(page.getByRole("heading",{name:"Mem tree"}));
-    await capture("mission");
     await page.locator('[data-frame="rebuild"]').click();
     await visible(page.getByText("Why this action was dropped"));
     await page.locator('.trace-note a').click();
     await visible(page.locator('[data-evidence="OBS-07"]'));
     await page.getByRole("link",{name:"Prompt and run"}).click();
     await visible(page.getByText("In engineering/nested/verify",{exact:false}));
-    await page.getByRole("link",{name:"Fleet",exact:false}).first().click();
+    await menu(page,"Fleet");
     await visible(page.getByText("Accept the manifest validator?"));
     assert.equal(await page.locator(".session-table tbody tr").count(),2);
-    await capture("fleet");
     await page.getByRole("button",{name:"Next event"}).click();
-    await page.setViewportSize({width:390,height:844});
-    await page.goto(pathToFileURL(bin("demo.html")).href+"#/roadmap");
-    await visible(page.getByRole("heading",{name:"Objective graph"}));
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await page.getByRole("button",{name:"List"}).click();
-    assert.equal(await page.locator(".goal-list-row").count(),4);
-    await page.setViewportSize({width:1440,height:960});
-    console.log("Offline: graph, mem, reasons, observation, prompt, fleet, two sessions and mobile layout");
+    console.log("Chromium: home, five graph levels, pan/pinch, fit, search, output, cause links, timeline scrub and deep links; light desktop and dark phone");
 
+    // A scoped HTTP intent reaches the socket only on the opt-in console.
     let daemon=startDaemon();
     await retry(()=>socketRequest(socket,"GET","/v1/health"));
+    const preview=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket],{env:{...process.env,SWARM_CONSOLE_CONTROL_STUB:"1"}});
+    const [previewAddress]=await once(preview.stdout,"data");
+    await page.goto(String(previewAddress).trim()+"/p/demo/");
+    const pilot=()=>socketRequest(socket,"GET","/v1/p/demo/autopilot/status");
+    await page.getByRole("button",{name:"Pause project"}).click();
+    await retry(async()=>(await pilot()).mode==="paused");
+    assert.equal((await socketRequest(socket,"GET","/v1/autopilot/status")).mode,"running");
+    await page.getByRole("button",{name:"Resume project"}).click();
+    await retry(async()=>(await pilot()).mode==="running");
+    await stop(preview);
     for(const id of ["compatibility","acceptance"]){
       const actions=[{id:"verify",kind:"gnosh",prompt:"Check "+id}];
       if(id==="acceptance")actions.push({id:"validation",kind:"input"});
@@ -97,17 +187,17 @@ async function retry(check) {
       const rows=await current();
       return rows.length===2&&rows.every(m=>m.actions[0].status==="running")&&rows;
     });
-    const readPid=async m=>fs.readFile(path.join(state,"control",m.id,m.actions[0].run_key,"pid"),"utf8");
+    const readPid=async m=>fs.readFile(path.join(state,"projects","demo","control",m.id,m.actions[0].run_key,"pid"),"utf8");
     const pids=await Promise.all(running.map(readPid));
     const consoleProcess=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket]);
     const [address]=await once(consoleProcess.stdout,"data");
-    const url=String(address).trim();
+    const url=String(address).trim()+"/p/demo";
     await page.goto(url+"/#/fleet");
     await visible(page.getByText("Live feed"));
     await visible(page.getByRole("heading",{name:"validation",exact:true}));
     const ids=await page.locator(".session-table .session-link").allTextContents();
     assert.equal(ids.length,2);
-    await page.locator(".session-table .session-link").first().click();
+    await page.locator('.session-table .session-link[href*="/compatibility/"]').click();
     await visible(page.getByText("Check compatibility"));
     const runURL=page.url();
     await stop(daemon);
@@ -117,11 +207,12 @@ async function retry(check) {
     await retry(()=>socketRequest(socket,"GET","/v1/health"));
     await visible(page.getByText("Live feed"));
     assert.equal(page.url(),runURL);
-    await page.getByRole("link",{name:"Fleet",exact:false}).first().click();
+    await menu(page,"Fleet");
+    await visible(page.locator(".session-table .session-link").first());
     assert.deepEqual(await page.locator(".session-table .session-link").allTextContents(),ids);
     assert.deepEqual(await Promise.all(running.map(readPid)),pids);
     for(const m of running){
-      await fs.writeFile(path.join(state,"control",m.id,m.actions[0].run_key,"release"),"");
+      await fs.writeFile(path.join(state,"projects","demo","control",m.id,m.actions[0].run_key,"release"),"");
     }
     await retry(async()=>(await current()).every(m=>m.actions[0].status==="succeeded"));
     await page.getByRole("button",{name:"All"}).click();
@@ -133,6 +224,15 @@ async function retry(check) {
       await page.getByRole("link",{name:/^Observations/}).click();
       await visible(page.getByText("No observation published."));
       await visible(page.getByText("Swarm actions · mem observations",{exact:false}));
+    }
+    await page.setViewportSize({width:390,height:844});
+    for(const route of ["overview","graph","graph/acceptance","timeline","notes","replay","versions","roadmap","mission/acceptance","fleet","mem","history","log","metrics","doctor","todo/acceptance/verify","attempts","worker","session"]){
+      await page.goto(url+"/#/"+route);
+      await visible(page.locator("main h1"));
+      await page.waitForFunction(()=>!Object.values(insight.busy).some(Boolean));
+      await fitPhone(page);
+      const overflow=await page.locator(".table-wrap,.chart-wrap,.graph-scroll").evaluateAll(els=>els.filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className));
+      assert.deepEqual(overflow,[],"Scrollable columns on "+route);
     }
     assert.deepEqual(errors,[]);
     console.log("Daemon: two simultaneous missions, unavailable then reconnected, same session IDs and PIDs, each proof attached correctly");

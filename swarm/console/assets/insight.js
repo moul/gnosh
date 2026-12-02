@@ -13,11 +13,10 @@
 const insightSections=["mem","history","log","doctor","graph","metrics"];
 const insight={data:{},aux:{},error:{},busy:{},pending:false,dragging:false,skew:0,
   log:{entries:[],last:0,key:"",follow:true,level:"",mission:"",session:"",q:"",hashApplied:""},
-  hist:{key:"",state:null,rev:0,key2:"",state2:null,fetchedAt:0,mkey:"",cache:new Map()},
-  view:{key:"",x:0,y:0,k:1}};
+  hist:{key:"",state:null,rev:0,key2:"",state2:null,fetchedAt:0,mkey:"",cache:new Map()}};
 const memChip={open:"open",doing:"active",done:"done",dropped:"dropped",blocked:"blocked",waiting:"waiting",failed:"failed"};
-async function getJSON(path){
-  const r=await fetch(apiURL(path),{cache:"no-store",signal:AbortSignal.timeout(6000)});
+async function getJSON(path, {global=false}={}){
+  const r=await fetch(global?path:apiURL(path),{cache:"no-store",signal:AbortSignal.timeout(6000)});
   const body=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(body.error||`HTTP ${r.status}`);
   if(body&&typeof body.now==="string"&&Number.isFinite(Date.parse(body.now)))insight.skew=Date.parse(body.now)-Date.now();
@@ -27,7 +26,7 @@ function routeKey(parts){return parts.join("/")}
 // refreshInsight loads what the current view needs, then renders if it changed.
 async function refreshInsight(){
   const parts=readRoute(),section=parts[0];
-  if(!insightSections.includes(section)||offline||insight.busy[section])return;
+  if(!model.stream||!insightSections.includes(section)||offline||insight.busy[section])return;
   insight.busy[section]=true;
   const snap=()=>JSON.stringify([insight.data[section],insight.aux[section],insight.error[section],
     section==="history"?[insight.hist.key,insight.hist.key2,insight.hist.state,insight.hist.state2]:0,
@@ -56,14 +55,22 @@ function renderSoon(){
   insight.pending=false;render();
 }
 document.addEventListener("selectionchange",()=>{if(insight.pending&&!insight.dragging&&getSelection().isCollapsed)renderSoon()});
-document.addEventListener("pointerdown",e=>{if(e.target.matches?.('input[type="range"]'))insight.dragging=true});
-document.addEventListener("pointerup",()=>{if(insight.dragging){insight.dragging=false;if(insight.pending)setTimeout(renderSoon,50)}});
+let sliderPointer=null;
+document.addEventListener("pointerdown",e=>{
+  if(e.target.matches?.('input[type="range"]')){sliderPointer=e.pointerId;insight.dragging=true}
+});
+function releaseSlider(e){
+  if(e.pointerId!==sliderPointer)return;
+  sliderPointer=null;insight.dragging=false;if(insight.pending)setTimeout(renderSoon,50);
+}
+document.addEventListener("pointerup",releaseSlider);
+document.addEventListener("pointercancel",releaseSlider);
 // goQuiet moves to a route without a new browser history entry (players).
 function goQuiet(h){history.replaceState(null,"",h);render();refreshInsight()}
 setInterval(refreshInsight,2000);
 function insightView(parts){
   const section=parts[0];
-  if(offline)return hero(sectionTitle[section],"")+empty("This view reads a live console; the offline export carries only the demo journal.");
+  if(offline&&!["overview","graph","timeline"].includes(section))return hero(sectionTitle[section],"")+empty("This view reads a live console; the offline export carries only the demo journal.");
   const err=insight.error[section];
   const body=sectionViews[section](parts);
   return err?body.replace("<!--error-->",`<p class="notice">${icon("question",16)} ${esc(err)}</p>`):body;
@@ -71,13 +78,12 @@ function insightView(parts){
 const sectionTitle={mem:"Mem",history:"History",log:"Log",doctor:"Doctor",graph:"Graph explorer",metrics:"Metrics"};
 // Registry: a later file adds a section with
 //   insightSections.push(key); sectionTitle[key]=...; sectionViews[key]=fn(parts)->html;
-//   sectionLoaders[key]=async parts=>{...store into insight.data...}; navExtra.push([key,label,route,iconKey]);
+//   sectionLoaders[key]=async parts=>{...store into insight.data...};
 // graph and metrics register from graphs.js; todo, worker, session and attempts from exec.js.
 // sectionAfter[key]=fn(parts) runs after each render of that section.
 const sectionViews={mem:p=>memView(p),history:p=>historyView(p),log:p=>logView(p),doctor:p=>doctorView(p)};
 const sectionLoaders={};
 const sectionAfter={};
-const navExtra=[];
 const loading=what=>empty(`Loading ${what}…`);
 // Runs once per hash: scrolls a linked row into view without fighting the reader later.
 let scrolledFor="";

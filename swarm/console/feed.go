@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 const protocol = "swarm-console/1"
 
 type event struct {
+	autopilot.Origin
+	Synthetic   bool     `json:"synthetic,omitempty"`
 	Seq         int      `json:"seq"`
 	At          string   `json:"at,omitempty"`
 	Kind        string   `json:"kind"`
@@ -29,6 +33,9 @@ type event struct {
 	State       string   `json:"state,omitempty"`
 	Path        string   `json:"path,omitempty"`
 	Depends     []string `json:"depends,omitempty"`
+	Worker      string   `json:"worker,omitempty"`
+	Attempt     int      `json:"attempt,omitempty"`
+	ActionKind  string   `json:"action_kind,omitempty"`
 	Session     string   `json:"session,omitempty"`
 	Prompt      string   `json:"prompt,omitempty"`
 	Frame       string   `json:"frame,omitempty"`

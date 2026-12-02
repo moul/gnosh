@@ -26,6 +26,7 @@ import (
 type runtime struct {
 	meta   swarm.Project
 	store  *swarm.Store
+	log    *logring.Ring
 	api    http.Handler
 	driver string // resolved executable
 	engine string
@@ -77,6 +78,11 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 	s.SetStamp(filepath.Base(path))
 	log := p.cfg.Log
 	project := meta.ID
+	if previous := p.all[project]; previous != nil {
+		log = previous.log // keep the project log when replacing its driver
+	} else if project != swarm.DefaultProject {
+		log = logring.New(log.Cap())
+	}
 	s.Observe(func(e swarm.JournalEntry) {
 		level, what := logring.Info, e.Kind
 		switch {
@@ -104,7 +110,7 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 		sched.Planner = swarm.Driver{Path: p.cfg.Planner}.Plan
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
-	rt := &runtime{meta: meta, store: s, api: swarm.UnixAPI(s, sched.Notify, insight), driver: path, engine: engine, cancel: cancel, done: make(chan error, 1)}
+	rt := &runtime{meta: meta, store: s, log: log, api: swarm.UnixAPI(s, sched.Notify, insight), driver: path, engine: engine, cancel: cancel, done: make(chan error, 1)}
 	go func() {
 		select {
 		case <-ctx.Done():

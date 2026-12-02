@@ -79,14 +79,18 @@ function applyBatch(current, batch) {
 
 function missionState(m) {
   if (!m) return "unknown";
-  const roots = [...m.frames.values()].filter(f => !f.parent);
+  // Slash-separated daemon IDs form a display tree. A finished parent
+  // action can still have pending descendants, so use the mission status.
+  const frames = [...m.frames.values()];
+  if (m.state === "done" && frames.some(f => f.state === "failed")) return "failed";
+  if (m.state) return m.state === "open" && m.decisions.size ? "waiting" : m.state;
   if ([...m.runs.values()].some(r => r.state === "active")) return "active";
   if (m.decisions.size) return "waiting";
-  if (roots.some(f => f.state === "failed")) return "failed";
-  if (roots.length && roots.every(f => f.state === "done" || f.state === "dropped")) {
-    return roots.every(f => f.state === "dropped") ? "dropped" : "done";
+  if (frames.some(f => f.state === "failed")) return "failed";
+  if (frames.length && frames.every(f => f.state === "done" || f.state === "dropped")) {
+    return frames.every(f => f.state === "dropped") ? "dropped" : "done";
   }
-  for (const state of ["blocked", "waiting", "active", "open"]) if (roots.some(f => f.state === state)) return state;
+  for (const state of ["blocked", "waiting", "active", "open"]) if (frames.some(f => f.state === state)) return state;
   return "unknown";
 }
 

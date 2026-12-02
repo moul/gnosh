@@ -23,7 +23,7 @@ import (
 var assets embed.FS
 
 // scriptFiles are joined in this order into the page's one inline script.
-var scriptFiles = []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "charts.js", "insight.js", "graphs.js", "overview.js", "exec.js", "project.js", "client.js"}
+var scriptFiles = []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "charts.js", "insight.js", "graphs.js", "work.js", "explorer.js", "overview.js", "exec.js", "project.js", "client.js"}
 
 func page(f *scenario) (string, error) {
 	read := func(name string) ([]byte, error) { return assets.ReadFile("assets/" + name) }
@@ -43,7 +43,7 @@ func page(f *scenario) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"graphs.css", "views.css", "project.css"} {
+	for _, name := range []string{"graphs.css", "views.css", "project.css", "workspace.css"} {
 		part, err := read(name)
 		if err != nil {
 			return "", err

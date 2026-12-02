@@ -1,34 +1,39 @@
 package console
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
 type daemonAction struct {
-	ID      string                         `json:"id"`
-	Kind    string                         `json:"kind"`
-	Depends []string                       `json:"depends_on"`
-	Prompt  string                         `json:"prompt"`
-	Status  string                         `json:"status"`
-	RunKey  string                         `json:"run_key"`
-	Session string                         `json:"session_id"`
-	Started uint64                         `json:"start_revision"`
-	Ended   uint64                         `json:"end_revision"`
-	Proof   *struct{ Text, SHA256 string } `json:"proof"`
-	Error   string                         `json:"error"`
+	autopilot.Origin
+	WaitingSince string                         `json:"waiting_since"`
+	ID           string                         `json:"id"`
+	Kind         string                         `json:"kind"`
+	Depends      []string                       `json:"depends_on"`
+	Prompt       string                         `json:"prompt"`
+	Worker       string                         `json:"worker"`
+	Attempt      int                            `json:"attempt"`
+	Since        string                         `json:"started_at"`
+	Status       string                         `json:"status"`
+	RunKey       string                         `json:"run_key"`
+	Session      string                         `json:"session_id"`
+	Started      uint64                         `json:"start_revision"`
+	Ended        uint64                         `json:"end_revision"`
+	Proof        *struct{ Text, SHA256 string } `json:"proof"`
+	Error        string                         `json:"error"`
 }
 type daemonMission struct {
+	autopilot.Origin
+	Status   string         `json:"status"`
 	ID       string         `json:"id"`
 	Revision uint64         `json:"revision"`
 	Actions  []daemonAction `json:"actions"`
@@ -55,10 +60,7 @@ func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 			return nil, err
 		}
 	}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	client := &http.Client{Timeout: 4 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := daemonClient(socket)
 	return func(r *http.Request) (string, []event, error) {
 		meta := meta
 		if id := r.PathValue("project"); id != "" && id != swarm.DefaultProject {
@@ -102,6 +104,11 @@ func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 	}, nil
 }
 
+var consoleState = map[string]string{
+	"pending": "open", "starting": "active", "running": "active",
+	"succeeded": "done", "failed": "failed", "blocked": "blocked",
+}
+
 func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 	title := meta.Title
 	if title == "" {
@@ -118,16 +125,16 @@ func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 	}
 	for _, m := range missions {
 		if len(meta.Objectives) == 0 {
-			out = append(out, event{ID: m.ID, Kind: "objective", Title: m.ID, Missions: []string{m.ID}})
+			out = append(out, event{Synthetic: true, ID: m.ID, Kind: "objective", Title: m.ID, Missions: []string{m.ID}})
 		}
 		label := labels[m.ID]
 		if label.Title == "" {
 			label.Title = m.ID
 		}
-		out = append(out, event{Kind: "mission", ID: m.ID, Mission: m.ID, Title: label.Title, Brief: label.Brief, Revision: m.Revision})
-		paths := make(map[string]bool, len(m.Actions))
+		out = append(out, event{Origin: m.Origin, Kind: "mission", ID: m.ID, Mission: m.ID, Title: label.Title, Brief: label.Brief, Revision: m.Revision, State: consoleState[m.Status]})
+		paths := make(map[string]string, len(m.Actions))
 		for _, a := range m.Actions {
-			paths[a.ID] = true
+			paths[a.ID] = a.Status
 		}
 		for _, a := range m.Actions {
 			var parent string
@@ -137,21 +144,32 @@ func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 					break
 				}
 				prefix = prefix[:index]
-				if paths[prefix] {
+				if _, exists := paths[prefix]; exists {
 					parent = prefix
 					break
 				}
 			}
-			state := map[string]string{"pending": "open", "starting": "active", "running": "active", "succeeded": "done", "failed": "failed", "blocked": "blocked"}[a.Status]
-			if a.Kind == "input" && a.Status == "pending" {
+			state := consoleState[a.Status]
+			if a.WaitingSince != "" {
 				state = "waiting"
+			} else if a.Kind == "input" && a.Status == "pending" {
+				ready := true
+				for _, d := range a.Depends {
+					if paths[d] != "succeeded" {
+						ready = false
+						break
+					}
+				}
+				if ready {
+					state = "waiting"
+				}
 			}
-			out = append(out, event{Kind: "frame", Mission: m.ID, ID: a.ID, Title: a.ID, Path: a.ID, Parent: parent, State: state, Depends: a.Depends})
-			if a.Kind == "input" && (state == "waiting" || state == "blocked") {
+			out = append(out, event{Origin: a.Origin, Kind: "frame", Mission: m.ID, ID: a.ID, Title: a.ID, Path: a.ID, Parent: parent, State: state, Depends: a.Depends, Worker: a.Worker, ActionKind: a.Kind, Prompt: a.Prompt})
+			if a.Kind == "input" && state == "waiting" {
 				out = append(out, event{Kind: "decision", Mission: m.ID, ID: a.ID, Title: a.ID, Frame: a.ID, Detail: "This step waits for operator input in Swarm."})
 			}
 			if a.RunKey != "" {
-				out = append(out, event{Kind: "run.started", Mission: m.ID, ID: a.RunKey, Frame: a.ID, Prompt: a.Prompt, Session: a.Session, State: state, Revision: a.Started})
+				out = append(out, event{Kind: "run.started", Mission: m.ID, ID: a.RunKey, Frame: a.ID, Prompt: a.Prompt, Session: a.Session, State: state, At: a.Since, Attempt: a.Attempt, Worker: a.Worker, Revision: a.Started})
 				if a.Ended > 0 {
 					out = append(out, event{Kind: "run.ended", Mission: m.ID, ID: a.RunKey, Frame: a.ID, State: state, Text: a.Error, Revision: a.Ended})
 				}

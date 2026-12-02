@@ -3,19 +3,26 @@
 //   header      a project switcher; the project is in the URL, /p/<id>/
 //   #/notes     notes as post-its, and goals with their dependencies and
 //               scores charted per version
-//   #/timeline/<index>   the graph replayed event by event: play, pause,
+//   #/replay/<index>   the graph replayed event by event: play, pause,
 //               speed, scrub; done work on the left, targets on the right;
 //               a vertical list of the events, each linked to its step
 //   #/versions/<build>   attempts compared across builds, engines and
 //               models; a build filters the attempts and journal entries
-insightSections.push("notes","timeline","versions");
-Object.assign(sectionTitle,{notes:"Notes and goals",timeline:"Timeline",versions:"Versions"});
+insightSections.push("notes","replay","versions");
+Object.assign(sectionTitle,{notes:"Notes and goals",replay:"Graph replay",versions:"Versions"});
 sectionViews.notes=p=>notesView(p);
-sectionViews.timeline=p=>timelineView(p);
+sectionViews.replay=p=>projectReplayView(p);
 sectionViews.versions=p=>versionsView(p);
-const loadGraph=async()=>{insight.data.graph=await getJSON("/console/v1/graph")};
+let projectGraph;
+async function readProjectGraph(){
+  projectGraph=await getJSON("/console/v1/graph");
+}
+async function loadGraph(parts){
+  await readProjectGraph();
+  insight.data[parts[0]]=projectGraph.rev;
+}
 sectionLoaders.notes=loadGraph;
-sectionLoaders.timeline=loadGraph;
+sectionLoaders.replay=loadGraph;
 sectionLoaders.versions=async parts=>{
   const build=parts[1]||"";
   const [m,att,hist]=await Promise.all([getJSON("/console/v1/metrics"),
@@ -23,7 +30,6 @@ sectionLoaders.versions=async parts=>{
     build?getJSON("/console/v1/history?"+new URLSearchParams({build,limit:"300"})):null]);
   insight.data.versions={build,versions:m.versions||[],current:m.build||"",att,hist};
 };
-navExtra.push(["notes","Notes",["notes"],"mem"],["timeline","Timeline",["timeline"],"history"],["versions","Versions",["versions"],"metrics"]);
 
 // versionLine is the version stamp of an attempt, for its detail.
 function versionLine(a){
@@ -33,18 +39,20 @@ function versionLine(a){
 }
 
 // ---------------------------------------------------------------- switcher
-(async function projectSwitcher(){
-  if(offline)return;
-  let list=[];
-  try{list=await getJSON("/console/v1/projects")}catch{return}
+async function projectSwitcher(){
+  const sel=document.getElementById("project-select");
+  const list=await getJSON("/console/v1/projects").catch(()=>[]);
   if(!Array.isArray(list)||!list.length)return;
-  const current=PROJECT||"demo";
-  const sel=document.createElement("select");
-  sel.id="project-select";sel.className="project-select";sel.setAttribute("aria-label","Project");
-  sel.innerHTML=list.map(p=>`<option value="${esc(p.id)}"${p.id===current?" selected":""}>${esc(p.title)}</option>`).join("");
-  sel.addEventListener("change",()=>{location.href="/p/"+encodeURIComponent(sel.value)+"/"+location.hash});
-  document.querySelector(".top-tools")?.prepend(sel);
-})();
+  if(!PROJECT){
+    location.replace("/p/demo/"+location.search+location.hash);
+    return;
+  }
+  const options=list.map(p=>`<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("");
+  if(sel.innerHTML!==options)sel.innerHTML=options;
+  sel.value=decodeURIComponent(PROJECT);
+  sel.hidden=false;
+  sel.onchange=()=>{location.href="/p/"+encodeURIComponent(sel.value)+"/"+hash(readRoute()[0])};
+}
 
 // ---------------------------------------------------------------- notes and goals
 const nodeChip=s=>`<span class="chip ${esc({todo:"open",active:"active",done:"done",failed:"failed"}[s]||"open")}">${esc(s||"todo")}</span>`;
@@ -61,12 +69,12 @@ function scoreChart(scores){
   return `<svg class="score-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Score over time, coloured by version"><line class="axis" x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}"/><text class="s" x="${P}" y="${P-10}">${esc(String(y1))}</text><text class="s" x="${P}" y="${H-8}">${esc(stamp(scores[0].at))}</text><path class="score-line" d="${line}"/>${dots}</svg><table class="data"><thead><tr><th>Version</th><th>Scores</th><th>Mean</th><th>Latest</th></tr></thead><tbody>${by}</tbody></table>`;
 }
 function notesView(){
-  const g=insight.data.graph,head=hero("Notes and goals","Notes are steps no driver runs: manual work, facts done outside, post-its. Goals derive their state from what they depend on; a goal's score is charted per version.",`<a class="text-link" href="${esc(hash("timeline"))}">Replay the graph</a>`)+"<!--error-->";
+  const g=projectGraph,head=hero("Notes and goals","Notes are steps no driver runs: manual work, facts done outside, post-its. Goals derive their state from what they depend on; a goal's score is charted per version.",`<a class="text-link" href="${esc(hash("replay"))}">Replay the graph</a>`)+"<!--error-->";
   if(!g)return head+loading("the project graph");
   const deps={};for(const e of g.edges)if(!e.removed_rev)(deps[e.from]||=[]).push(e.to);
   const byId=Object.fromEntries(g.nodes.map(n=>[n.id,n]));
   const notes=g.nodes.filter(n=>n.kind==="note"),goals=g.nodes.filter(n=>n.kind==="goal");
-  const link=id=>`<a href="${esc(hash("timeline",String(g.events.findIndex(e=>e.node===id)+1)))}">${esc(byId[id]?.title||id)}</a>`;
+  const link=id=>`<a href="${esc(hash("replay",String(g.events.findIndex(e=>e.node===id)+1)))}">${esc(byId[id]?.title||id)}</a>`;
   const postits=notes.length?notes.map(n=>`<article class="postit ${esc(n.state)} kb-row" id="note-${esc(n.id)}"><header>${nodeChip(n.state)}<code>${esc(n.id)}</code></header><h3>${esc(n.title)}</h3>${n.body?`<p class="postit-body">${esc(n.body)}</p>`:""}<footer>${n.author?`<span>by ${esc(n.author)}</span>`:""}${n.done_at?`<span>done <time title="${esc(n.done_at)}">${esc(stamp(n.done_at))}</time></span>`:`<span>added <time title="${esc(n.added_at)}">${esc(stamp(n.added_at))}</time></span>`}${(deps[n.id]||[]).length?`<span>after ${deps[n.id].map(link).join(", ")}</span>`:""}${(n.links||[]).map(l=>/^https?:\/\//.test(l)?`<a href="${esc(l)}" rel="noreferrer">${esc(l)}</a>`:`<code>${esc(l)}</code>`).join(" ")}</footer></article>`).join(""):empty("No note yet. Add one with swarmctl note.");
   const goalRows=goals.length?goals.map(n=>`<section class="panel goal-panel kb-row" id="goal-${esc(n.id)}"><div class="panel-head"><h2>${icon("flag",16)}${esc(n.title)}</h2>${nodeChip(n.state)}</div>${n.body?`<p>${esc(n.body)}</p>`:""}<p class="muted">Depends on ${(deps[n.id]||[]).map(d=>`${link(d)} ${nodeChip(byId[d]?.state)}`).join(", ")||"nothing yet"}</p>${n.scores?.length?scoreChart(n.scores):""}</section>`).join(""):empty("No goal yet. Add one with swarmctl goal.");
   return head+`<section class="panel"><div class="panel-head"><h2>${icon("mem",16)}Notes</h2><span class="muted">${notes.filter(n=>n.state==="done").length} of ${notes.length} done</span></div><div class="postits">${postits}</div></section><h2 class="section-title">Goals</h2>${goalRows}`;
@@ -84,8 +92,8 @@ function tlLayout(g){
   return pos;
 }
 function tlStateAt(n,rev){let s="todo";for(const c of n.states||[])if(c.rev<=rev)s=c.state;return s}
-function timelineView(parts){
-  const g=insight.data.graph,head=hero("Timeline","The project graph replayed as it grew: every node, edge, state change and score is a journal event. Done work sits on the left, targets on the right.")+"<!--error-->";
+function projectReplayView(parts){
+  const g=projectGraph,head=hero("Graph replay","The project graph replayed as it grew: every node, edge, state change and score is a journal event. Done work sits on the left, targets on the right.")+"<!--error-->";
   if(!g)return head+loading("the project graph");
   const E=g.events,n=E.length;
   if(!n)return head+empty("The graph is empty: add a note, a goal or a mission.");
@@ -105,22 +113,22 @@ function timelineView(parts){
     case "node.added":return `added ${esc(t)}`;case "node.updated":return `edited ${esc(t)}`;case "node.state":return `${esc(t)} is ${esc(e.state)}`;
     case "edge.added":return `${esc(t)} depends on ${esc(g.nodes.find(x=>x.id===e.target)?.title||e.target)}`;case "edge.removed":return `${esc(t)} no longer depends on ${esc(e.target)}`;
     case "goal.score":return `${esc(t)} scored ${esc(String(e.value))} (${esc(e.version||"")})`;default:return esc(e.kind)}};
-  const list=E.map((e,i)=>`<li class="${i<idx?"past":""}${i===idx-1?" current":""}"><a href="${esc(hash("timeline",String(i+1)))}" data-tl-idx="${i+1}"><time title="${esc(e.at)}">${esc(stamp(e.at))}</time><span>${label(e)}</span>${e.build?`<code class="muted">${esc(e.build)}</code>`:""}</a></li>`).join("");
+  const list=E.map((e,i)=>`<li class="${i<idx?"past":""}${i===idx-1?" current":""}"><a href="${esc(hash("replay",String(i+1)))}" data-tl-idx="${i+1}"><time title="${esc(e.at)}">${esc(stamp(e.at))}</time><span>${label(e)}</span>${e.build?`<code class="muted">${esc(e.build)}</code>`:""}</a></li>`).join("");
   return head+`<section class="panel">${controls}<div class="tl-canvas"><svg class="tl-graph" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="Project graph at event ${idx}"><defs><marker id="tl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>${edges}${nodes}</svg></div></section><section class="panel"><div class="panel-head"><h2>${icon("history",16)}Events</h2><span class="muted">${n} events</span></div><ol class="tl-list">${list}</ol></section>`;
 }
 function tlGo(i){
-  const n=insight.data.graph?.events.length||0;
+  const n=projectGraph?.events.length||0;
   tl.idx=Math.max(0,Math.min(n,i));
   if(tl.idx>=n&&tl.playing)tlStop();
-  history.replaceState(null,"",hash("timeline",String(tl.idx)));
+  history.replaceState(null,"",hash("replay",String(tl.idx)));
   render();
   document.querySelector(".tl-list .current")?.scrollIntoView({block:"nearest"});
 }
 function tlStop(){tl.playing=false;clearInterval(tl.timer);tl.timer=0}
 function tlPlay(){
   tlStop();tl.playing=true;
-  if(tl.idx>=(insight.data.graph?.events.length||0))tl.idx=0;
-  tl.timer=setInterval(()=>{if(readRoute()[0]!=="timeline"){tlStop();return}tlGo(tl.idx+1)},1000/tl.speed);
+  if(tl.idx>=(projectGraph?.events.length||0))tl.idx=0;
+  tl.timer=setInterval(()=>{if(readRoute()[0]!=="replay"){tlStop();return}tlGo(tl.idx+1)},1000/tl.speed);
   render();
 }
 document.addEventListener("click",e=>{

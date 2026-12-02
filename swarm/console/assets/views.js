@@ -86,29 +86,19 @@ function sessionRows(pairs) {
 function readRoute() {
   let parts=[];
   try{parts=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean).map(decodeURIComponent)}catch{}
-  return parts;
+  return parts.length?parts:["overview"];
 }
-// The entity pages light up the nav entry they belong to.
-const navAlias={todo:"mission",attempts:"mission",worker:"fleet",session:"fleet"};
-function navHref(route){
-  if(Array.isArray(route))return hash(...route);
-  return String(route).startsWith("#")?String(route):hash(route);
-}
+const primaryViews=[["overview","Home","overview"],["graph","Graph","graph"],["timeline","Timeline","clock"]];
+const moreViews=[["roadmap","Objectives"],["mission","Missions"],["fleet","Fleet"],["attempts","Attempts"],["mem","Memory"],["notes","Notes and goals","mem"],["replay","Graph replay","history"],["versions","Versions","metrics"],["history","History"],["log","Log"],["metrics","Metrics"],["doctor","Doctor"]];
 function renderNav(section) {
-  const base=[
-    ["roadmap","Roadmap",["roadmap"]],
-    ["mission","Missions",["mission",model.missions.has(lastMission)?lastMission:[...model.missions.keys()][0]]],
-    ["fleet","Fleet",["fleet"]],
-    ["mem","Mem",["mem"]],
-    ["graph","Graph",["graph"]],
-    ["history","History",["history"]],
-    ["log","Log",["log"]],
-    ["metrics","Metrics",["metrics"]],
-    ["doctor","Doctor",["doctor"]]
-  ].map(([key,label,route])=>[key,label,route,key]);
-  // navExtra entries are [key,label,route,iconKey]; "overview" goes first.
-  const extra=navExtra.filter(e=>Array.isArray(e)&&e[0]&&!base.some(b=>b[0]===e[0])).map(([key,label,route,ic])=>[key,label,route??[key],ic||key]);
-  const targets=[...extra.filter(e=>e[0]==="overview"),...base,...extra.filter(e=>e[0]!=="overview")];
-  const current=navAlias[section]||section,runs=activeRuns().length;
-  document.getElementById("nav").innerHTML=targets.map(([key,label,route,ic])=>`<a href="${esc(navHref(route))}" class="nav-link${current===key?" selected":""}" ${current===key?'aria-current="page"':""}>${icon(ic)}<span>${esc(label)}</span>${key==="fleet"&&runs?`<span class="nav-count">${runs}</span>`:""}</a>`).join("");
+  const nav=document.getElementById("nav");
+  // Preserve the open menu and keyboard focus during live refreshes.
+  if(nav.dataset.section===section)return;
+  nav.dataset.section=section;
+  const item=([key,label,ic])=>routeLink([key],icon(ic||key,16)+esc(label),"mast-link"+(key===section?" current":""),key===section?'aria-current="page"':"");
+  nav.innerHTML=primaryViews.map(item).join("")+`<details class="more-nav"><summary class="mast-link${primaryViews.some(([k])=>k===section)?"":" current"}">More ${icon("chevron",12)}</summary><div>${moreViews.map(item).join("")}</div></details>`;
 }
+document.addEventListener("click",e=>{
+  const menu=document.querySelector(".more-nav[open]");
+  if(menu&&(!menu.contains(e.target)||e.target.closest("a")))menu.open=false;
+});

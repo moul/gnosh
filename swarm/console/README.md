@@ -1,6 +1,6 @@
 # Gnosh Swarm console
 
-The console opens a roadmap objective, its mission and action tree, the generated prompt and the linked run. The fleet lists active sessions and pending decisions. The fixture records how one observation adds a compatibility check and displaces a plan to rebuild the original fixture. The UI text is in English.
+The control room shows scheduler status, running work, human checkpoints, goal completion and recent events. Select a goal, checkpoint or run to open its graph. The timeline links journal transitions to the affected nodes. The exported demo uses its embedded journal.
 
 This package holds the server and the static assets, embedded with `embed.FS`. The binary is [`cmd/swarm-console`](../cmd/swarm-console).
 
@@ -21,7 +21,7 @@ go run ./cmd/swarm-console -daemon-socket /path/to/state/swarm.sock
 go run ./cmd/swarm-console -export demo.html
 ```
 
-Open the address printed by the command. In the demo, select **Re-read the journals**, **Open the mission**, then **Prompt and run**. In the memory tab, open **Regenerate the fixture** and follow **OBS-07** to its cause. Open **Fleet** to see two sessions and the pending validation. **Next event** advances the synthetic journal.
+Open the printed address. In the demo, select **Accept the manifest validator?** on Home, then follow its cause to the missing tool. In Graph, tap nodes to move between programme, roadmap, mission, todo and attempt. Drag to pan, pinch or use **+** and **−** to zoom, press **0** to fit, **/** to search across levels and **Esc** to go up. **More** opens the fleet and diagnostic views. **Next event** advances the exported journal.
 
 `-seed-demo` (with `-data`) submits four missions through the swarmd API when the store holds none: "Ship the docs site" (ends done), "Harden the release pipeline" (ends done), "Triage the open issues" (one action fails on a rate limit, its retry succeeds) and "Gno realm: on-chain mission leases" (held on an operator input). The built-in simulator paces them over about a minute, with two workers sharing the parallel steps of a mission. A restart with a non-empty store seeds nothing.
 
@@ -31,13 +31,15 @@ When `-listen` is a loopback address the server also requires a loopback `Host` 
 
 ## Connected contract
 
-The console reads `GET /v1/missions` through the daemon's Unix socket and serves it to the browser. The projection preserves action paths, dependencies, prompts, session IDs, run keys, revisions and proof text and digest. Pending input actions appear in the decision list. Each new snapshot replaces the previous projection. During a socket outage the browser retains its last view and retries. The mode is read-only.
+The console reads `GET /v1/missions` through the daemon's Unix socket and serves it to the browser. The projection preserves action paths, dependencies, prompts, session IDs, run keys, revisions and proof text and digest. Pending operator inputs appear as checkpoints when their prerequisites have succeeded. Each new snapshot replaces the previous projection. During a socket outage the browser retains its last view and retries. Reads use the selected project.
 
-The daemon API currently exposes Swarm action snapshots. The synthetic scenario demonstrates mem observations, chronological logs and the reasons for additions and drops. For live missions those fields await an API from the daemon. The console renders the stored prompt, which is the prompt field published by Swarm.
+The switcher opens each project under `/p/PROJECT/`. Home reads the effective scheduler mode and human queue from `GET /console/v1/p/PROJECT/autopilot/status`. The unscoped status route supplies the daemon-wide queue. A globally paused or draining scheduler holds every project. By default the button displays **Read-only control**. Setting `SWARM_CONSOLE_CONTROL_STUB=1` on a daemon-backed console enables real pause and resume writes. The project button posts a JSON action to `/console/v1/p/PROJECT/autopilot/control`. Its unscoped counterpart operates on the whole daemon. Human decisions use swarmctl.
+
+The timeline uses durable daemon journal revisions or demo event sequence numbers. Select **Follow latest** to release a pinned event. `#/timeline/REV` opens that event directly. Graph links use `#/graph` for the programme, `#/graph/@roadmap` for the roadmap, `#/graph/MISSION` for a mission, `#/graph/MISSION/TODO` for a todo and `#/graph/MISSION/TODO/attempt/N` for an attempt. A slash inside a todo ID is encoded as `%2F`. The demo also records causal observations and plan changes. Live nodes and journal entries show the recorded reason and link to the causal revision. Notes and scored goals use `#/graph/@project/ID`. **More → Graph replay** opens the project graph as it stood at each step.
 
 ## Read-only views and their routes
 
-Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION/ACTION`, `#/worker/w1`, `#/session/ID`, `#/mem/MISSION/SESSION`, `#/history/MISSION/REV`, `#/log`, `#/doctor`, `#/graph/MISSION`, `#/metrics`). Each view reads a GET route under `/console/v1/`, which proxies the daemon's diagnostic route of the same name:
+Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION/ACTION`, `#/worker/w1`, `#/session/ID`, `#/mem/MISSION/SESSION`, `#/history/MISSION/REV`, `#/log`, `#/doctor`, `#/graph/MISSION`, `#/metrics`). Each view reads a GET route under `/console/v1/p/PROJECT/`, which proxies the daemon's diagnostic route of the same name:
 
 | Console route | Daemon route | What it returns |
 |---|---|---|
@@ -54,4 +56,4 @@ Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION
 
 Needs Node 20 and Playwright with its Chromium installed. Set `PLAYWRIGHT_MODULE` to an existing Playwright module if needed. From `swarm/` run `make browser-check`, which builds `swarm-console`, `swarmd` and `swarmsim` into `console/.work/`, exports the demo and runs `node browser.cjs`.
 
-The check walks the offline demo, then seeds two concurrent missions in a temporary state directory, verifies the same session IDs and simulator PIDs after restarting swarmd, and checks that each proof appears on the correct mission. It captures the three offline views under `.work/`.
+The check walks the offline demo, then seeds two concurrent missions in a temporary state directory, verifies the same session IDs and simulator PIDs after restarting swarmd, and checks that each proof appears on the correct mission. It also verifies that a project pause and resume leave the global mode running, and exercises phone layouts, graph gestures, cause links and timeline scrubbing. Desktop and phone screenshots go in `.work/` by default. Set `SWARM_UX_DIR` to choose their destination.

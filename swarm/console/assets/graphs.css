@@ -1,4 +1,4 @@
-/* Charts, graph explorer and overview. Colours use the theme variables with
+/* Metrics charts. Colours use the theme variables with
    light fallbacks, so the dark theme only has to redefine the variables. */
 .chart text{fill:var(--sub,#65766a)}.chart .grid{stroke:var(--line,#e6ebe3)}.chart .axis{stroke:var(--line,#d9e1d8)}
 .chart-wrap{overflow-x:auto}.chart-empty{padding:28px 8px;text-align:center}.mx-note{margin:4px 0 0;font-size:.76rem}
@@ -16,46 +16,4 @@
 .chart .marker{stroke:var(--ink,#1a2921);stroke-width:1.2;stroke-dasharray:4 3}.chart .marker-label{fill:var(--ink,#1a2921);font-weight:600}
 .stackbar{display:block;width:100%;height:10px;border-radius:3px;overflow:hidden}.stackbar .stack-empty{fill:var(--line,#e6ebe3)}
 .spark{display:block;width:100%;height:30px;overflow:visible}.spark .spark-base{stroke:var(--line,#d9e1d8);stroke-width:1}
-/* Graph explorer */
-.gx-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
-.gx-bar input[type=search]{flex:1;min-width:180px;max-width:360px;border:1px solid var(--line,#c8d3c7);border-radius:6px;padding:7px 10px;font:inherit;font-size:.85rem;background:var(--white,#fff);color:var(--ink,#1a2921)}
-.gx-bar .toggle button{min-width:34px;justify-content:center}
-.gnode rect{fill:var(--white,#fff);stroke:#9aab9d}
-.gnode .t{fill:var(--ink,#1a2921)}.gnode .s{fill:var(--sub,#5d7162)}
-.gnode.open rect{stroke:#9aab9d}
-.gnode.active rect{fill:color-mix(in srgb,#3f8f5d 18%,var(--white,#fff));stroke:#3f8f5d}
-.gnode.done rect{fill:color-mix(in srgb,#215e42 10%,var(--white,#fff));stroke:#215e42}
-.gnode.failed rect{fill:color-mix(in srgb,#b4492c 16%,var(--white,#fff));stroke:#b4492c}
-.gnode.dropped rect{fill:color-mix(in srgb,#a07a70 14%,var(--white,#fff));stroke:#a07a70;stroke-dasharray:5 3}
-.gnode.blocked rect{fill:color-mix(in srgb,#c08a2e 16%,var(--white,#fff));stroke:#c08a2e}
-.gnode.waiting rect{fill:color-mix(in srgb,#d6a74a 16%,var(--white,#fff));stroke:#d6a74a}
-.gnode.crit rect{stroke:#2f6db3;stroke-width:3}
-.edge.crit{stroke:#2f6db3;stroke-width:3}
-.gnode.hit rect{stroke:var(--ink,#1a2921);stroke-width:3.5}
-.gnode.dim{opacity:.22}#explorer.searching .edge{opacity:.25}
-.gx-badge circle{fill:#c08a2e;stroke:var(--white,#fff);stroke-width:2}.gx-badge text{fill:#fff;font:700 12px var(--mono)}
-.gx-legend{padding:10px 16px;border-top:1px solid var(--line,#d9e1d8)}
-.gx-sw-crit{background:#2f6db3!important}
-.gx-sw-badge{display:inline-flex!important;align-items:center;justify-content:center;width:16px!important;height:16px!important;border-radius:50%!important;background:#c08a2e;color:#fff;font:700 10px var(--mono);font-style:normal;vertical-align:-3px}
-.gx-sw-edge{display:inline-block;width:22px;border-top:2px solid #6e9579;margin-right:5px;vertical-align:3px}.gx-sw-edge.parent{border-top:2px dashed #9aab9d}
-/* Overview */
-.ov-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 20px}
-.ov-tile{display:grid;gap:4px;align-content:start;padding:14px 16px 12px;border:1px solid var(--line,#d9e1d8);border-radius:9px;background:var(--white,#fff);color:var(--ink,#1a2921);min-width:0}
-.ov-tile:hover{border-color:#518266}
-.ov-label{font-size:.78rem;font-weight:600;color:var(--muted,#53665a)}
-.ov-tile strong{font-size:1.75rem;font-weight:600;line-height:1.1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
-.ov-tile small{font-size:.74rem;color:var(--muted,#53665a);min-height:2.2em}
-.ov-tile .spark,.ov-tile .stackbar{margin-top:4px}.ov-tile .stackbar{height:12px;margin:13px 0 5px}
-.ov-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px;align-items:start}
-.ov-running{list-style:none;margin:0;padding:6px 8px;display:grid;gap:2px}
-.ov-running li{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:6px}.ov-running li:hover{background:var(--paper,#f2f6ee)}
-.ov-run{display:flex;align-items:center;gap:9px;flex:1;min-width:0}.ov-run>span:last-child{display:grid;min-width:0}
-.ov-run strong{font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ov-run small{font-size:.74rem;color:var(--muted,#53665a);overflow-wrap:anywhere}
-.ov-worker{font:12px var(--mono);border:1px solid var(--line,#d9e1d8);border-radius:4px;padding:1px 6px}
-.ov-running time{font-size:.8rem;min-width:62px;text-align:right}
-.ov-mini-wrap{padding:10px 12px}.ov-mini{display:block;width:100%;height:auto;max-height:280px}.ov-mini .gnode .t{font-size:16px}.ov-mini .gnode .s{font-size:13px}
-.ov-ticker{list-style:none;margin:0;padding:6px 8px}
-.ov-ticker a{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:2px 10px;align-items:baseline;padding:6px 8px;border-radius:6px;font-size:.82rem}
-.ov-ticker a:hover{background:var(--paper,#f2f6ee)}.ov-ticker code{font-size:.75rem;color:var(--muted,#53665a)}.ov-ticker time{font-size:.75rem;color:var(--muted,#53665a)}
-.ov-kind{font:12px var(--mono);color:var(--forest,#215e42)}.ov-what{grid-column:1/-1;overflow-wrap:anywhere}.ov-err{color:#b4492c}
-@media(max-width:720px){.mx-grid,.ov-grid{grid-template-columns:1fr}.ov-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ov-tile{padding:10px}.ov-tile strong{font-size:1.4rem}.gx-bar input[type=search]{max-width:none}}
+@media(max-width:720px){.mx-grid{grid-template-columns:1fr}}

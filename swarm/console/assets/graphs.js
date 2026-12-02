@@ -1,9 +1,4 @@
-// ---------------------------------------------------------------- Graph
-// Graph explorer and Metrics views, moved out of insight.js; this file and
-// overview.js own every chart. Globals here are prefixed gx (explorer) and
-// mx (metrics data), plus layout, graphView, bindExplorer, metricsView and
-// metricsRange.
-sectionViews.graph=p=>graphView(p);
+// Metrics and the diagnostic reads shared with the home, graph and timeline.
 sectionViews.metrics=p=>metricsView(p);
 
 // ---------------------------------------------------------------- Shared data
@@ -11,15 +6,39 @@ sectionViews.metrics=p=>metricsView(p);
 // with after=<head>, so the burndown and the overview ticker share one copy.
 const mxJournal={head:0,entries:[],error:""};
 const mxAt=s=>s?Date.parse(s):NaN;
-async function mxLoadJournal(){
+// Bound each response even when the daemon has accumulated many hours of
+// output. Concurrent route changes share the same in-flight journal read.
+let journalRead;
+function mxLoadJournal(){
+  if(!journalRead)journalRead=readJournalPage().finally(()=>journalRead=null);
+  return journalRead;
+}
+const journalPage=(after,limit)=>getJSON("/console/v1/history?"+new URLSearchParams({after:String(after),limit:String(limit)}));
+async function readJournalPage(){
   try{
-    let b=await getJSON("/console/v1/history?"+new URLSearchParams({after:String(mxJournal.head)}));
-    if(b.head<mxJournal.head){mxJournal.head=0;mxJournal.entries=[];b=await getJSON("/console/v1/history?after=0");}
+    let b=await journalPage(mxJournal.head,128);
+    if(b.head<mxJournal.head||b.head-mxJournal.head>128){
+      b=await journalPage(Math.max(0,b.head-128),128);
+      mxJournal.entries=[];mxJournal.head=0;
+    }
     const fresh=(b.entries||[]).filter(e=>e.rev>mxJournal.head);
-    if(fresh.length)mxJournal.entries=mxJournal.entries.concat(fresh).slice(-20000);
-    mxJournal.head=fresh.length?Math.max(fresh[fresh.length-1].rev,mxJournal.head):Math.max(mxJournal.head,b.head||0);
+    if(fresh.length){mxJournal.entries=mxJournal.entries.concat(fresh).slice(-20000);mxJournal.head=fresh.at(-1).rev}
     mxJournal.error="";
   }catch(e){mxJournal.error=String(e.message||e)}
+}
+// Metrics replay needs the earlier transitions too. The home and timeline
+// can already display the head while the chart reader catches up.
+async function metricsJournal(){
+  await mxLoadJournal();
+  const first=mxJournal.entries[0]?.rev,after=Math.max(0,mxJournal.head-20000);
+  if(!first||first<=after+1)return;
+  const prior=[];
+  for(let rev=after;rev<first-1;){
+    const b=await journalPage(rev,Math.min(128,first-1-rev));
+    if(!b.entries?.length)return;
+    prior.push(...b.entries);rev=prior.at(-1).rev;
+  }
+  if(mxJournal.entries[0]?.rev===first)mxJournal.entries=prior.concat(mxJournal.entries).slice(-20000);
 }
 // mxLoadAttempts stores /console/v1/attempts into insight.data.attempts; a
 // failure is kept in insight.data.attemptsError so the other charts still draw.
@@ -34,204 +53,12 @@ function mxSig(){
   return [a?.head,list.length,list.some(x=>x.outcome==="running")?a.now:"",mxJournal.head,insight.data.attemptsError,mxJournal.error].join("|");
 }
 sectionLoaders.metrics=async()=>{
-  const [m]=await Promise.all([getJSON("/console/v1/metrics"),mxLoadAttempts(),mxLoadJournal()]);
+  const [m]=await Promise.all([getJSON("/console/v1/metrics"),mxLoadAttempts(),metricsJournal()]);
   insight.data.metrics={...m,_sig:mxSig()};
 };
-sectionLoaders.graph=async()=>{await mxLoadAttempts();insight.data.graph=mxSig();};
-
-// ---------------------------------------------------------------- Layout
-// Layers a DAG by longest path from its sources; returns {id:{x,y}}.
-function layout(ids,deps){
-  const level={},visit=(id,seen=new Set())=>{
-    if(level[id]!==undefined)return level[id];
-    if(seen.has(id))return 0;seen.add(id);
-    return level[id]=Math.max(-1,...(deps[id]||[]).filter(d=>ids.includes(d)).map(d=>visit(d,seen)))+1;
-  };
-  ids.forEach(id=>visit(id));
-  const cols={},pos={};
-  ids.forEach(id=>(cols[level[id]]??=[]).push(id));
-  Object.entries(cols).forEach(([lv,col])=>col.forEach((id,i)=>pos[id]={x:60+Number(lv)*250,y:60+i*110+(Number(lv)%2)*20}));
-  return pos;
-}
-// gxRoadmap is the roadmap as a graph of missions: objectives order them.
-function gxRoadmap(){
-  const owner={};
-  for(const o of model.objectives.values())for(const m of o.missions||[])owner[m]=o;
-  const ids=[...model.missions.keys()],deps={};
-  for(const id of ids)deps[id]=(owner[id]?.requires||[]).flatMap(r=>model.objectives.get(r)?.missions||[]).filter(d=>d!==id);
-  const pos=layout(ids,deps);
-  const nodes=ids.map(id=>{const m=model.missions.get(id),fr=[...m.frames.values()];return {id,x:pos[id].x,y:pos[id].y,title:m.title||id,sub:`${owner[id]?.id||""} · ${fr.filter(f=>f.state==="done").length}/${fr.length} todos`,state:missionState(m),href:hash("graph",id),attempts:0}});
-  const edges=ids.flatMap(id=>deps[id].map(d=>({from:d,to:id,kind:"dep"})));
-  return {nodes,edges,deps};
-}
-// gxAttempts groups the loaded attempts by "mission/action".
-function gxAttempts(){
-  const by=new Map();
-  for(const a of insight.data.attempts?.attempts||[]){const k=a.mission+"/"+a.action;if(!by.has(k))by.set(k,[]);by.get(k).push(a);}
-  return by;
-}
-// gxCritical finds the heaviest chain through deps (id -> predecessors).
-function gxCritical(ids,deps,weight){
-  const memo=new Map(),prev=new Map(),stack=new Set();
-  const best=id=>{
-    if(memo.has(id))return memo.get(id);
-    if(stack.has(id))return 0;
-    stack.add(id);
-    let b=0,p=null;
-    for(const d of deps[id]||[]){if(!ids.has(d)||d===id)continue;const v=best(d);if(v>b){b=v;p=d;}}
-    stack.delete(id);
-    const total=b+weight(id)+1e-6;memo.set(id,total);prev.set(id,p);return total;
-  };
-  let end=null,max=-1;
-  for(const id of ids){const v=best(id);if(v>max){max=v;end=id;}}
-  const path=[];
-  for(let c=end;c!=null&&path.length<=ids.size;c=prev.get(c))path.push(c);
-  const edges=new Set();
-  for(let i=0;i+1<path.length;i++)edges.add(path[i+1]+">"+path[i]);
-  return {nodes:new Set(path),edges,total:max,len:path.length};
-}
-
-// ---------------------------------------------------------------- Explorer
-// gxState survives render(): the search text and the critical-path toggle.
-const gxState={q:"",crit:true,bounds:null,fitKey:null};
-const gxStates=["open","active","done","blocked","waiting","failed","dropped"];
-const gxClamp=k=>Math.min(3,Math.max(.12,k));
-function gxApply(){
-  const g=document.getElementById("explorer-g"),v=insight.view;
-  if(g)g.setAttribute("transform",`translate(${v.x} ${v.y}) scale(${v.k})`);
-}
-function gxFit(){
-  const b=gxState.bounds,v=insight.view;
-  if(!b)return;
-  const pad=36,k=Math.min(1.5,gxClamp(Math.min((1200-2*pad)/Math.max(1,b.w),(560-2*pad)/Math.max(1,b.h))));
-  v.k=k;v.x=(1200-b.w*k)/2-b.x*k;v.y=(560-b.h*k)/2-b.y*k;
-}
-function gxZoom(f,px=600,py=280){
-  const v=insight.view,k=gxClamp(v.k*f);
-  v.x=px-(px-v.x)*k/v.k;v.y=py-(py-v.y)*k/v.k;v.k=k;gxApply();
-}
-function graphView(parts){
-  const mission=model.missions.get(parts[1]);
-  const head=hero("Graph explorer",mission?`${mission.title}: its todos, their dependencies and the parallel branches. Drag or pinch to pan and zoom, search to highlight, click a todo for its execution detail.`:"The roadmap as a graph of graphs: objectives order the missions; click a mission to open its subgraph.")+"<!--error-->";
-  const att=gxAttempts(),now=mxAt(insight.data.attempts?.now)||Date.now();
-  let nodes=[],edges=[],deps={},weight,byDuration=false;
-  if(!mission){
-    ({nodes,edges,deps}=gxRoadmap());
-    const span={};
-    for(const a of insight.data.attempts?.attempts||[]){
-      const s=mxAt(a.started_at),e=a.ended_at?mxAt(a.ended_at):now;
-      if(!Number.isFinite(s))continue;
-      const o=span[a.mission]??={s,e};o.s=Math.min(o.s,s);o.e=Math.max(o.e,e);
-    }
-    byDuration=Object.keys(span).length>0;
-    weight=id=>byDuration?(span[id]?(span[id].e-span[id].s)/1000:0):1;
-  }else{
-    const frames=[...mission.frames.values()],ids=frames.map(f=>f.id);
-    frames.forEach(f=>deps[f.id]=f.depends||[]);
-    const pos=layout(ids,deps);
-    nodes=frames.map(f=>{
-      const list=att.get(mission.id+"/"+f.id)||[],last=list[list.length-1];
-      return {id:f.id,x:pos[f.id].x,y:pos[f.id].y,title:f.title||f.id,sub:f.id+(last?` · ${last.outcome} ${chartDur(last.duration_seconds)}`:""),state:f.state,href:hash("todo",mission.id,f.id),attempts:list.length,dur:list.reduce((s,a)=>s+(a.duration_seconds||0),0),worker:last?.worker||""};
-    });
-    frames.forEach(f=>{(f.depends||[]).forEach(d=>edges.push({from:d,to:f.id,kind:"dep"}));if(f.parent&&!(f.depends||[]).includes(f.parent))edges.push({from:f.parent,to:f.id,kind:"parent"});});
-    byDuration=nodes.some(n=>n.dur>0);
-    const durOf=Object.fromEntries(nodes.map(n=>[n.id,n.dur]));
-    weight=id=>byDuration?durOf[id]||0:1;
-  }
-  const NW=190,NH=62,byId=Object.fromEntries(nodes.map(n=>[n.id,n]));
-  if(nodes.length){
-    const xs=nodes.map(n=>n.x),ys=nodes.map(n=>n.y),x0=Math.min(...xs),y0=Math.min(...ys);
-    gxState.bounds={x:x0-14,y:y0-14,w:Math.max(...xs)+NW-x0+28,h:Math.max(...ys)+NH-y0+28};
-  }else gxState.bounds=null;
-  const key=parts[1]||"";
-  if(insight.view.key!==key||gxState.fitKey!==key){Object.assign(insight.view,{key,x:0,y:0,k:1});gxFit();if(gxState.bounds)gxState.fitKey=key;}
-  const v=insight.view,q=gxState.q.trim().toLowerCase();
-  const crit=gxState.crit&&nodes.length>1?gxCritical(new Set(nodes.map(n=>n.id)),deps,weight):{nodes:new Set(),edges:new Set(),total:0,len:0};
-  const edgeSvg=edges.filter(e=>byId[e.from]&&byId[e.to]).map(e=>{const a=byId[e.from],b=byId[e.to],x1=a.x+NW,y1=a.y+NH/2,x2=b.x,y2=b.y+NH/2,mx=(x1+x2)/2,c=e.kind==="dep"&&crit.edges.has(e.from+">"+e.to);return `<path class="edge ${e.kind}${c?" crit":""}" d="M${x1} ${y1}C${mx} ${y1} ${mx} ${y2} ${x2-4} ${y2}" marker-end="url(#${c?"arrow-crit":"arrow"})"/>`}).join("");
-  const nodeSvg=nodes.map(n=>{
-    const text=`${n.title} ${n.id} ${n.state} ${n.sub} ${n.worker||""}`.toLowerCase(),hit=!!q&&text.includes(q);
-    const tip=`${n.title} (${n.id}): ${n.state}${n.attempts?`, ${count(n.attempts,"attempt")}`:""}${crit.nodes.has(n.id)?", on the critical path":""}`;
-    const badge=n.attempts>1?`<g class="gx-badge"><circle cx="${n.x+NW-2}" cy="${n.y+2}" r="12"/><text x="${n.x+NW-2}" y="${n.y+6}" text-anchor="middle">${n.attempts}</text></g>`:"";
-    return `<a href="${esc(n.href)}" class="gnode ${esc(n.state)}${crit.nodes.has(n.id)?" crit":""}${hit?" hit":q?" dim":""}" data-q="${esc(text)}"><title>${esc(tip)}</title><rect x="${n.x}" y="${n.y}" width="${NW}" height="${NH}" rx="8"/><text x="${n.x+12}" y="${n.y+24}" class="t">${esc(String(n.title).slice(0,26))}</text><text x="${n.x+12}" y="${n.y+44}" class="s">${esc(String(n.sub).slice(0,30))} · ${esc(n.state)}</text>${badge}</a>`;
-  }).join("");
-  const crumbs=`<div class="mission-context">${routeLink(["graph"],icon("roadmap",15)+" Roadmap","dep-link")}${mission?` <span class="slash">/</span> <strong>${esc(mission.title)}</strong> ${routeLink(["mem",mission.id],"Open its mem","secondary")}`:""}</div>`;
-  const critNote=!gxState.crit?"Critical path hidden":crit.len>1?`Critical path: ${crit.len} ${mission?"todos":"missions"}, ${byDuration?chartDur(crit.total)+(mission?" of attempt time":" of wall time"):"by node count (no attempt duration yet)"}`:"No chain to highlight";
-  const bar=`<div class="gx-bar"><input id="gx-search" type="search" placeholder="Search todos, ids, states, workers" value="${esc(gxState.q)}" aria-label="Search the graph" autocomplete="off"><span id="gx-count" class="muted" aria-live="polite"></span><button type="button" class="secondary" data-gx="crit" aria-pressed="${gxState.crit}">${gxState.crit?"Hide":"Show"} the critical path</button><span class="toggle" role="group" aria-label="Zoom"><button type="button" data-gx="out" aria-label="Zoom out" title="Zoom out">${icon("minus",14)}</button><button type="button" data-gx="in" aria-label="Zoom in" title="Zoom in">${icon("plus",14)}</button><button type="button" data-gx="fit" title="Fit the graph">Fit</button></span></div>`;
-  const legend=`<div class="legend gx-legend">${gxStates.map(s=>`<span><i style="background:${chartColors[s]}"></i>${esc(states[s])}</span>`).join("")}<span><i class="gx-sw-crit"></i>critical path</span><span><i class="gx-sw-badge">2</i>attempts, when above 1</span><span><span class="gx-sw-edge"></span>depends on</span><span><span class="gx-sw-edge parent"></span>parent frame</span><span class="muted">${esc(critNote)}</span></div>`;
-  const body=nodes.length?`<svg id="explorer" class="${q?"searching":""}" viewBox="0 0 1200 560" role="img" aria-label="${mission?"Todo graph of "+esc(mission.id):"Roadmap graph"}"><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#6e9579"/></marker><marker id="arrow-crit" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#2f6db3"/></marker></defs><g id="explorer-g" transform="translate(${v.x} ${v.y}) scale(${v.k})">${edgeSvg}${nodeSvg}</g></svg>`:empty(mission?"This mission has no todo yet: its plan has not been written.":"No mission in the feed yet.");
-  return head+crumbs+bar+`<section class="panel graph-panel">${body}${legend}</section>`;
-}
-function gxSearch(){
-  const svg=document.getElementById("explorer"),out=document.getElementById("gx-count");
-  if(!svg){if(out)out.textContent="";return;}
-  const q=gxState.q.trim().toLowerCase(),nodes=svg.querySelectorAll(".gnode");
-  let n=0;
-  nodes.forEach(a=>{const hit=!!q&&a.dataset.q.includes(q);a.classList.toggle("hit",hit);a.classList.toggle("dim",!!q&&!hit);if(hit)n++;});
-  svg.classList.toggle("searching",!!q);
-  if(out)out.textContent=q?`${n} of ${nodes.length} match`:count(nodes.length,"node");
-}
-// bindExplorer runs after each render of the graph view (client.js).
-function bindExplorer(){
-  const input=document.getElementById("gx-search");
-  if(input&&!input.dataset.bound){
-    input.dataset.bound="1";
-    // render() restores focus to the new input; keep the caret at the end.
-    input.addEventListener("focus",()=>{const n=input.value.length;try{input.setSelectionRange(n,n)}catch{}});
-  }
-  gxSearch();
-  const svg=document.getElementById("explorer");
-  if(!svg||svg.dataset.bound)return;
-  svg.dataset.bound="1";
-  const v=insight.view;
-  const toVB=(cx,cy)=>{const m=svg.getScreenCTM();return m?new DOMPoint(cx,cy).matrixTransform(m.inverse()):{x:cx,y:cy}};
-  svg.addEventListener("wheel",e=>{e.preventDefault();const p=toVB(e.clientX,e.clientY);gxZoom(e.deltaY<0?1.12:1/1.12,p.x,p.y);},{passive:false});
-  // One pointer pans, two pinch; a press that moves less than 5 px stays a click.
-  const pts=new Map();let base=null,moved=false;
-  const snap=()=>{base={v:{x:v.x,y:v.y,k:v.k},pts:new Map([...pts].map(([id,p])=>[id,{...p}]))}};
-  svg.addEventListener("pointerdown",e=>{pts.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pts.size===1)moved=false;snap();});
-  svg.addEventListener("pointermove",e=>{
-    if(!pts.has(e.pointerId)||!base)return;
-    pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    const ids=[...pts.keys()];
-    if(ids.length===1){
-      const b=base.pts.get(ids[0]),p=pts.get(ids[0]);
-      if(!b)return;
-      const dx=p.x-b.x,dy=p.y-b.y;
-      if(!moved&&Math.hypot(dx,dy)<5)return;
-      if(!moved){moved=true;try{svg.setPointerCapture(e.pointerId)}catch{}}
-      const s=svg.getScreenCTM()?.a||1;
-      v.x=base.v.x+dx/s;v.y=base.v.y+dy/s;gxApply();
-    }else{
-      const [a,b]=ids.slice(0,2).map(id=>pts.get(id)),[a0,b0]=ids.slice(0,2).map(id=>base.pts.get(id));
-      if(!a0||!b0)return;
-      moved=true;
-      const k=gxClamp(base.v.k*Math.hypot(b.x-a.x,b.y-a.y)/(Math.hypot(b0.x-a0.x,b0.y-a0.y)||1));
-      const m0=toVB((a0.x+b0.x)/2,(a0.y+b0.y)/2),m1=toVB((a.x+b.x)/2,(a.y+b.y)/2);
-      const wx=(m0.x-base.v.x)/base.v.k,wy=(m0.y-base.v.y)/base.v.k;
-      v.k=k;v.x=m1.x-wx*k;v.y=m1.y-wy*k;gxApply();
-    }
-  });
-  const up=e=>{pts.delete(e.pointerId);snap();};
-  svg.addEventListener("pointerup",up);
-  svg.addEventListener("pointercancel",up);
-  svg.addEventListener("click",e=>{if(moved){e.preventDefault();e.stopPropagation();moved=false;}},true);
-}
-document.addEventListener("input",event=>{
-  if(event.target.id==="gx-search"){gxState.q=event.target.value;gxSearch();}
-});
-document.addEventListener("keydown",event=>{
-  if(event.target.id==="gx-search"&&event.key==="Enter"){const a=document.querySelector("#explorer .gnode.hit");if(a)location.hash=a.getAttribute("href");}
-});
 document.addEventListener("click",event=>{
-  const g=event.target.closest("[data-gx]");
-  if(g){
-    const k=g.dataset.gx;
-    if(k==="crit"){gxState.crit=!gxState.crit;render();}
-    else if(k==="fit"){gxFit();gxApply();}
-    else gxZoom(k==="in"?1.25:.8);
-  }
-  const r=event.target.closest("[data-range]");
-  if(r){metricsRange.span=r.dataset.range;render();}
+  const range=event.target.closest("[data-range]");
+  if(range){metricsRange.span=range.dataset.range;render();}
 });
 
 // ---------------------------------------------------------------- Metrics
