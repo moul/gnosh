@@ -127,7 +127,7 @@ func TestGnoshRestart(t *testing.T) {
 			}
 		}
 	}, func(a swarm.Action) { gates[a.ID].open() }, func(actions []swarm.Action) {
-		project := filepath.Join(l.state, "projects", "branches")
+		project := filepath.Join(l.store(), "projects", "branches")
 		out, err := l.command(project, gnosh, "agents", "--json", "--all", "--cwd", project).Output()
 		must(t, err)
 		var rows []struct{ SessionID, State string }

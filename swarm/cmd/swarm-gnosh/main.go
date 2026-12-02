@@ -33,6 +33,20 @@ func cli(dir, env, defaultBin string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// engineVersion is the Gnosh version stamped on terminal attempts:
+// SWARM_GNOSH_VERSION when set, else the first line of `gnosh --version`.
+func engineVersion() string {
+	if v := os.Getenv("SWARM_GNOSH_VERSION"); v != "" {
+		return v
+	}
+	out, err := cli("", "GNOSHCTL_BIN", "gnosh", "--version").Output()
+	if err != nil {
+		return "gnosh"
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return strings.TrimSpace(line)[:min(80, len(strings.TrimSpace(line)))]
+}
+
 func ctl(j swarm.Job, args ...string) *exec.Cmd {
 	return cli(j.Project, "SWARM_GNOSHCTL", "gnoshctl", args...)
 }
@@ -131,8 +145,13 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	case "working", "blocked":
 		r.Status = swarm.Running
 	case "failed", "stopped":
-		r.Status = swarm.Failed
+		code := 1
+		r.Status, r.Outcome, r.ExitCode, r.EngineVersion = swarm.Failed, swarm.OutcomeFailed, &code, engineVersion()
+		if state == "stopped" {
+			r.Outcome = swarm.OutcomeCancelled
+		}
 		r.Error = "Gnosh session " + state
+		r.Output = &swarm.Output{Stderr: r.Error}
 	case "done":
 		return result(j, r)
 	default:
@@ -162,6 +181,7 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 			Session string `json:"session_id"`
 			Text    string `json:"result"`
 			IsError *bool  `json:"is_error"`
+			Model   string `json:"model"`
 		}
 		if err := json.Unmarshal(s.Bytes(), &event); err != nil {
 			invalid = true
@@ -175,13 +195,21 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 			continue
 		}
 		count++
+		// The same attempt record as the simulator's: output, exit code,
+		// outcome, and the engine version and model that ran it.
+		code := 0
+		r.Model, r.EngineVersion = event.Model, engineVersion()
 		if *event.IsError {
-			r.Status = swarm.Failed
+			code = 1
+			r.Status, r.Outcome = swarm.Failed, swarm.OutcomeFailed
 			r.Error = "Gnosh reported a failed turn: " + event.Text
+			r.Output = &swarm.Output{Stderr: event.Text}
 		} else {
-			r.Status = swarm.Succeeded
+			r.Status, r.Outcome = swarm.Succeeded, swarm.OutcomeSucceeded
 			r.Text = event.Text
+			r.Output = &swarm.Output{Text: event.Text}
 		}
+		r.ExitCode = &code
 	}
 	if err := s.Err(); err != nil {
 		_ = cmd.Process.Kill()

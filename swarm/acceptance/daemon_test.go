@@ -91,6 +91,9 @@ func wait(t *testing.T, label string, check func() (bool, string)) {
 	t.Fatalf("timed out waiting for %s: %s", label, last)
 }
 
+// store is the default project's store, where the unscoped API writes.
+func (l *lab) store() string { return swarm.ProjectDir(l.state, swarm.DefaultProject) }
+
 func (l *lab) start() {
 	l.t.Helper()
 	cmd := exec.Command(filepath.Join(bins, "swarmd"), "-state", l.state, "-driver", l.driver, "-engine-id", filepath.Base(l.driver), "-workers", fmt.Sprint(l.workers), "-poll", "40ms")
@@ -186,7 +189,7 @@ func (l *lab) command(dir, bin string, args ...string) *exec.Cmd {
 }
 
 func (l *lab) inspect(m string, a swarm.Action) (swarm.Report, error) {
-	j := swarm.Job{Key: a.RunKey, Mission: m, Action: a.ID, Project: filepath.Join(l.state, "projects", m), Control: filepath.Join(l.state, "control", m), Prompt: a.Prompt, SessionID: a.SessionID}
+	j := swarm.Job{Key: a.RunKey, Mission: m, Action: a.ID, Project: filepath.Join(l.store(), "projects", m), Control: filepath.Join(l.store(), "control", m), Prompt: a.Prompt, SessionID: a.SessionID}
 	input, _ := json.Marshal(j)
 	cmd := l.command(l.root, l.driver, "inspect")
 	cmd.Stdin = bytes.NewReader(input)

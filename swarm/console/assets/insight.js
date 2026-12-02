@@ -17,7 +17,7 @@ const insight={data:{},aux:{},error:{},busy:{},pending:false,dragging:false,skew
   view:{key:"",x:0,y:0,k:1}};
 const memChip={open:"open",doing:"active",done:"done",dropped:"dropped",blocked:"blocked",waiting:"waiting",failed:"failed"};
 async function getJSON(path){
-  const r=await fetch(path,{cache:"no-store",signal:AbortSignal.timeout(6000)});
+  const r=await fetch(apiURL(path),{cache:"no-store",signal:AbortSignal.timeout(6000)});
   const body=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(body.error||`HTTP ${r.status}`);
   if(body&&typeof body.now==="string"&&Number.isFinite(Date.parse(body.now)))insight.skew=Date.parse(body.now)-Date.now();

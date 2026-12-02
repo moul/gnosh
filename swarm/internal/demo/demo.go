@@ -57,6 +57,7 @@ type Step struct {
 	Result    string      // proof text on success
 	Tools     []string    // the tool calls of an attempt
 	Event     string      // RateLimit, Die, GiveUp, Finding or empty
+	Flaky     int         // attempts that fail with a 503 before one succeeds (the backfill's bad night)
 	Thought   string      // what the session keeps in mem while it works
 	Learns    [][2]string // facts the todo adds to mem
 }
@@ -95,11 +96,14 @@ func Lookup(label string) (Mission, Step, bool) {
 func (mi Mission) Definition() swarm.Definition {
 	var d swarm.Definition
 	for _, st := range mi.Steps {
-		kind := "gnosh"
+		spec := swarm.ActionSpec{ID: st.ID, Kind: "gnosh", DependsOn: st.DependsOn, Prompt: st.Prompt, Priority: st.Priority}
 		if st.Prompt == "" {
-			kind = "input"
+			spec.Kind = "input"
+		} else {
+			p := Policy
+			spec.Retry = &p
 		}
-		d.Actions = append(d.Actions, swarm.ActionSpec{ID: st.ID, Kind: kind, DependsOn: st.DependsOn, Prompt: st.Prompt, Priority: st.Priority})
+		d.Actions = append(d.Actions, spec)
 	}
 	return d
 }

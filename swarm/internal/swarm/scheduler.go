@@ -134,6 +134,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 			a.Worker = worker
 			a.StartedAt = &now
 			a.SessionID, a.Error, a.Outcome, a.NextAt, a.ExitCode, a.Output, a.Proof = "", "", "", nil, nil, nil, nil
+			a.EngineVersion, a.Model = "", ""
 			item.action = *a
 			return true, nil
 		})
@@ -168,7 +169,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 
 func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 	a := item.action
-	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.mission), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID}
+	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.mission), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID, Attempt: a.Attempt}
 	verb := "inspect"
 	if a.Status == Starting {
 		verb = "ensure"
@@ -208,6 +209,12 @@ func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 			return false, nil
 		}
 		next.SessionID = report.ID
+		if report.EngineVersion != "" {
+			next.EngineVersion = report.EngineVersion
+		}
+		if report.Model != "" {
+			next.Model = report.Model
+		}
 		switch report.Status {
 		case Succeeded:
 			next.Status, next.Error = Succeeded, ""

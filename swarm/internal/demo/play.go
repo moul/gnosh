@@ -2,7 +2,6 @@ package demo
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -13,16 +12,20 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
-// What a simulated session leaves in its run directory, beside receipt.json:
+// A simulated session plays one attempt of a todo. What it produced (text,
+// tool calls, stderr, exit code, outcome) goes to swarmd in its terminal
+// report, so the store holds attempts, retries and outputs the same way for
+// simulated and real runs; retries follow the todo's swarmd retry policy.
+// The session's live mem stack is the one file it keeps beside its receipt:
 //
-//	mem.json      swarm.SessionNotes plus the live frame stack (Notes)
-//	attempt.json  every attempt with output, tool calls, exit code (Execution)
-//	transient     a driver-level error (backoff, lost worker) the inspect verb
-//	              reports while it exists, so swarmd journals and retries it
+//	mem.json  swarm.SessionNotes plus the frame stack (Notes), read by
+//	          GET /v1/mem/{mission} and /v1/mem/{mission}/stack
+const MemFile = "mem.json"
+
+// EngineVersion and Model are what the simulator reports on every attempt.
 const (
-	MemFile       = "mem.json"
-	AttemptFile   = "attempt.json"
-	TransientFile = "transient"
+	EngineVersion = "sim-1"
+	Model         = "scripted-demo"
 )
 
 // Frame is one frame of a session's mem stack.
@@ -47,50 +50,9 @@ type Notes struct {
 	Popped  []Popped `json:"popped,omitempty"`
 }
 
-// ToolCall is one tool call of an attempt.
-type ToolCall struct {
-	Tool       string `json:"tool"`
-	Input      string `json:"input"`
-	Output     string `json:"output"`
-	DurationMS int64  `json:"duration_ms"`
-	OK         bool   `json:"ok"`
-}
-
-// Attempt is one try of a todo.
-type Attempt struct {
-	N          int        `json:"n"`
-	Worker     string     `json:"worker"`
-	Started    time.Time  `json:"started"`
-	Ended      time.Time  `json:"ended,omitzero"`
-	DurationMS int64      `json:"duration_ms"`
-	Outcome    string     `json:"outcome"` // running, succeeded, retry, lost, failed
-	ExitCode   int        `json:"exit_code"`
-	Output     string     `json:"output,omitempty"`
-	Stderr     string     `json:"stderr,omitempty"`
-	Tools      []ToolCall `json:"tools"`
-}
-
-// RetryPolicy is the policy that applied to the todo.
-type RetryPolicy struct {
-	Name        string   `json:"name"`
-	MaxAttempts int      `json:"max_attempts"`
-	Backoff     []string `json:"backoff"`
-	RetryOn     []string `json:"retry_on"`
-}
-
-// Execution is attempt.json.
-type Execution struct {
-	Session    string      `json:"session"`
-	Todo       string      `json:"todo"`
-	Outcome    string      `json:"outcome"`
-	ExitCode   int         `json:"exit_code"`
-	DurationMS int64       `json:"duration_ms"`
-	Retry      RetryPolicy `json:"retry_policy"`
-	Attempts   []Attempt   `json:"attempts"`
-}
-
-// Policy is the retry policy every demo todo runs under.
-var Policy = RetryPolicy{Name: "exponential", MaxAttempts: 4, Backoff: []string{"3s", "6s", "12s"}, RetryOn: []string{"HTTP 429", "HTTP 503", "lease expired"}}
+// Policy is the swarmd retry policy of every demo todo: four attempts,
+// exponential backoff 3 s, 6 s, 12 s.
+var Policy = swarm.RetryPolicy{MaxAttempts: 4, BackoffSeconds: 3, BackoffFactor: 2}
 
 // Clock paces a play: the simulator sleeps, the backfill only advances.
 type Clock interface {
@@ -118,9 +80,8 @@ func hash(s string) uint32 {
 	return h.Sum32()
 }
 
-// Worker picks the persona that takes a todo of profile under key, and the
-// one that takes over when it dies.
-func Worker(profile, key string) (Persona, Persona) {
+// Worker picks the persona that takes a todo of profile under key.
+func Worker(profile, key string) Persona {
 	var pool []Persona
 	for _, p := range Personas {
 		if p.Profile == profile {
@@ -130,28 +91,12 @@ func Worker(profile, key string) (Persona, Persona) {
 	if len(pool) == 0 {
 		pool = Personas
 	}
-	i := int(hash(key) % uint32(len(pool)))
-	first := pool[i]
-	other := pool[(i+1)%len(pool)]
-	if other == first {
-		other = Personas[(int(hash(key))+1)%len(Personas)]
-	}
-	return first, other
+	return pool[int(hash(key)%uint32(len(pool)))]
 }
 
 // SessionID is the session id a demo run reports.
 func SessionID(profile, key string) string {
-	p, _ := Worker(profile, key)
-	return p.Name + "-" + key[:min(8, len(key))]
-}
-
-// Transient returns the driver error a run currently reports, if any.
-func Transient(dir string) (string, bool) {
-	b, err := os.ReadFile(filepath.Join(dir, TransientFile))
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimSpace(string(b)), true
+	return Worker(profile, key).Name + "-" + key[:min(8, len(key))]
 }
 
 func notes(list [][2]string, by string) []swarm.MemNote {
@@ -162,21 +107,21 @@ func notes(list [][2]string, by string) []swarm.MemNote {
 	return out
 }
 
-func toolCall(spec string, ms int64, ok bool) ToolCall {
+func toolCall(spec string, ms int64, ok bool) swarm.ToolCall {
 	verb, rest, _ := strings.Cut(spec, " ")
-	tc := ToolCall{Tool: "bash", Input: spec, DurationMS: ms, OK: ok}
+	tc := swarm.ToolCall{Name: "bash", Input: spec, DurationMS: ms}
 	switch verb {
 	case "read", "write", "edit", "search", "grep":
-		tc.Tool, tc.Input = verb, rest
+		tc.Name, tc.Input = verb, rest
 	}
 	switch {
 	case !ok:
-		tc.Output = "error: see stderr"
-	case tc.Tool == "read":
+		tc.Error = "error: see stderr"
+	case tc.Name == "read":
 		tc.Output = fmt.Sprintf("%d lines", 40+hash(spec)%400)
-	case tc.Tool == "write", tc.Tool == "edit":
+	case tc.Name == "write", tc.Name == "edit":
 		tc.Output = fmt.Sprintf("%s: +%d -%d", rest, 8+hash(spec)%180, hash(spec)%40)
-	case tc.Tool == "search", tc.Tool == "grep":
+	case tc.Name == "search", tc.Name == "grep":
 		tc.Output = fmt.Sprintf("%d matches", 2+hash(spec)%30)
 	case strings.Contains(spec, " test"), strings.HasPrefix(spec, "go vet"):
 		tc.Output = fmt.Sprintf("ok  \t%s\t%.2fs", strings.Fields(spec)[len(strings.Fields(spec))-1], float64(ms)/1000)
@@ -186,19 +131,34 @@ func toolCall(spec string, ms int64, ok bool) ToolCall {
 	return tc
 }
 
-// Play runs the script of todo st of mission mi as the session of run key,
-// writing mem.json and attempt.json into dir as it goes, and returns the
-// terminal report.
-func Play(dir, key string, mi Mission, st Step, clock Clock) (swarm.Report, error) {
-	first, rescuer := Worker(st.Role, key)
-	worker := first
+// Failures is how many attempts of st fail before one succeeds (-1:
+// every attempt fails).
+func Failures(st Step) int {
+	switch {
+	case st.Flaky > 0:
+		return st.Flaky
+	case st.Event == RateLimit:
+		return 2
+	case st.Event == Die:
+		return 1
+	case st.Event == GiveUp:
+		return -1
+	}
+	return 0
+}
+
+// Play runs attempt (1-based) of todo st of mission mi as the session of
+// run key, keeping its mem stack in dir/mem.json as it goes, and returns
+// the terminal report with the attempt's output.
+func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm.Report, error) {
+	attempt = max(attempt, 1)
+	worker := Worker(st.Role, key)
 	session := SessionID(st.Role, key)
-	r := swarm.Report{Key: key, ID: session, Status: swarm.Running}
-	start := clock.Now()
-	ex := Execution{Session: session, Todo: mi.ID + "/" + st.ID, Outcome: "running", Retry: Policy}
+	r := swarm.Report{Key: key, ID: session, Status: swarm.Running, EngineVersion: EngineVersion, Model: Model}
 	n := Notes{SessionNotes: swarm.SessionNotes{Session: session}, Worker: worker.Name, Profile: worker.Profile}
-	learned := [][2]string{}
+	out := &swarm.Output{}
 	var werr error
+	var learned [][2]string
 	save := func() {
 		frame := ""
 		n.Thoughts = nil
@@ -215,9 +175,9 @@ func Play(dir, key string, mi Mission, st Step, clock Clock) (swarm.Report, erro
 		n.Frame = frame
 		n.Facts = append(notes(mi.Facts, session), notes(learned, session)...)
 		n.Rules = notes(mi.Rules, session)
-		n.Worker, n.Profile = worker.Name, worker.Profile
-		ex.DurationMS = clock.Now().Sub(start).Milliseconds()
-		werr = errors.Join(werr, write(filepath.Join(dir, MemFile), n), write(filepath.Join(dir, AttemptFile), ex))
+		if werr == nil {
+			werr = write(filepath.Join(dir, MemFile), n)
+		}
 	}
 	think := func(name, text string) swarm.MemNote { return swarm.MemNote{Name: name, Text: text, By: session} }
 	push := func(f string, thoughts ...swarm.MemNote) {
@@ -230,25 +190,6 @@ func Play(dir, key string, mi Mission, st Step, clock Clock) (swarm.Report, erro
 		n.Popped = append(n.Popped, Popped{Frame: top.Frame, Result: result})
 		save()
 	}
-	attempt := func() *Attempt {
-		ex.Attempts = append(ex.Attempts, Attempt{N: len(ex.Attempts) + 1, Worker: worker.Name, Started: clock.Now(), Outcome: "running", Tools: []ToolCall{}})
-		save()
-		return &ex.Attempts[len(ex.Attempts)-1]
-	}
-	end := func(a *Attempt, outcome string, code int, output, stderr string) {
-		a.Ended, a.Outcome, a.ExitCode, a.Output, a.Stderr = clock.Now(), outcome, code, output, stderr
-		a.DurationMS = a.Ended.Sub(a.Started).Milliseconds()
-		save()
-	}
-	transient := func(msg string) {
-		p := filepath.Join(dir, TransientFile)
-		if msg == "" {
-			werr = errors.Join(werr, ignoreMissing(os.Remove(p)))
-		} else {
-			werr = errors.Join(werr, os.WriteFile(p, []byte(msg+"\n"), 0o600))
-		}
-	}
-
 	tools := st.Tools
 	if len(tools) == 0 {
 		tools = []string{"read " + strings.ReplaceAll(st.ID, "/", "-") + ".md"}
@@ -260,9 +201,11 @@ func Play(dir, key string, mi Mission, st Step, clock Clock) (swarm.Report, erro
 	}
 	push(mi.ID, think("mission", mi.Brief))
 	push(st.ID, think("approach", approach))
-	// runTools plays tools[from:to] inside attempt a, one frame per call,
-	// with a nested check frame for profiles that verify as they go.
-	runTools := func(a *Attempt, from, to int) {
+	if attempt > 1 {
+		n.Stack[len(n.Stack)-1].Thoughts = append(n.Stack[len(n.Stack)-1].Thoughts, think("retry", fmt.Sprintf("Attempt %d of %d under the swarmd retry policy; attempt %d failed.", attempt, Policy.MaxAttempts, attempt-1)))
+		save()
+	}
+	runTools := func(from, to int) {
 		for i := from; i < to; i++ {
 			t := tools[i]
 			push("tool: "+t, think("why", fmt.Sprintf("Step %d of %d: %s.", i+1, len(tools), t)))
@@ -274,94 +217,70 @@ func Play(dir, key string, mi Mission, st Step, clock Clock) (swarm.Report, erro
 			} else {
 				clock.Sleep(share)
 			}
-			a.Tools = append(a.Tools, toolCall(t, int64(share*1000), true))
+			out.ToolCalls = append(out.ToolCalls, toolCall(t, int64(share*1000), true))
 			pop("ok")
 		}
 	}
-
-	a := attempt()
-	switch st.Event {
-	case RateLimit, GiveUp:
+	finish := func(code int, outcome string) (swarm.Report, error) {
+		r.ExitCode, r.Outcome, r.Output = &code, outcome, out
+		return r, werr
+	}
+	failures := Failures(st)
+	failing := failures < 0 || attempt <= failures
+	switch {
+	case failing && st.Event == Die:
+		cut := max(1, len(tools)/2)
+		runTools(0, cut)
+		lost := clock.Now()
+		clock.Sleep(max(5, float64(leaseSeconds)-float64(st.Seconds)/2))
+		out.Stderr = fmt.Sprintf("signal: killed; worker %s stopped heartbeating at %s and its lease expired", worker.Name, lost.Format(time.TimeOnly))
+		r.Status, r.Error = swarm.Failed, fmt.Sprintf("worker %s lost: lease expired after %ds without a heartbeat", worker.Name, leaseSeconds)
+		pop("lost: " + r.Error)
+		pop("mission frame released for the next attempt")
+		return finish(137, swarm.OutcomeFailed)
+	case failing:
 		code, status, service := 75, "HTTP 429 Too Many Requests", "the API"
-		failures := 2
-		if st.Event == GiveUp {
-			code, status, failures = 69, "HTTP 503 Service Unavailable", Policy.MaxAttempts
+		if st.Event == GiveUp || st.Flaky > 0 {
+			code, status = 69, "HTTP 503 Service Unavailable"
 		}
-		if f := strings.Fields(tools[len(tools)-1]); len(f) > 2 && strings.Contains(f[2], ".") {
+		last := tools[len(tools)-1]
+		if f := strings.Fields(last); len(f) > 2 && strings.Contains(f[2], ".") {
 			service = f[2]
 		}
-		runTools(a, 0, len(tools)-1)
-		last := tools[len(tools)-1]
-		for i := 0; i < failures; i++ {
-			push("tool: "+last, think("why", "Call "+last+"."))
-			clock.Sleep(share / 2)
-			a.Tools = append(a.Tools, toolCall(last, int64(share*500), false))
-			stderr := fmt.Sprintf("%s: %s %s", last, service, status)
-			if st.Event == RateLimit {
-				stderr += "; Retry-After: " + strings.TrimSuffix(Policy.Backoff[min(i, 2)], "s")
-			}
-			pop("failed: " + status)
-			end(a, "retry", code, "", stderr)
-			if i == Policy.MaxAttempts-1 {
-				break
-			}
-			backoff := []float64{3, 6, 12}[min(i, 2)]
-			transient(fmt.Sprintf("attempt %d/%d of %s: %s; backing off %s before attempt %d", i+1, Policy.MaxAttempts, last, status, Policy.Backoff[min(i, 2)], i+2))
-			n.Stack[len(n.Stack)-1].Thoughts = append(n.Stack[len(n.Stack)-1].Thoughts, think(fmt.Sprintf("backoff-%d", i+1), fmt.Sprintf("%s answered %s; wait %.0fs (exponential backoff) and retry.", service, status, backoff)))
-			save()
-			clock.Sleep(backoff)
-			transient("")
-			a = attempt()
-		}
-		if st.Event == GiveUp {
-			ex.Attempts[len(ex.Attempts)-1].Outcome = "failed"
-			ex.Outcome, ex.ExitCode = "failed", code
-			r.Status = swarm.Failed
+		runTools(0, len(tools)-1)
+		push("tool: "+last, think("why", "Call "+last+"."))
+		clock.Sleep(share / 2)
+		out.ToolCalls = append(out.ToolCalls, toolCall(last, int64(share*500), false))
+		out.Stderr = fmt.Sprintf("%s: %s %s", last, service, status)
+		r.Status = swarm.Failed
+		r.Error = fmt.Sprintf("%s answered %s", service, status)
+		if failures < 0 && attempt >= Policy.MaxAttempts {
 			r.Error = fmt.Sprintf("gave up after %d attempts (exponential backoff 3s, 6s, 12s): %s answered %s; escalated to the operator on duty", Policy.MaxAttempts, service, status)
-			pop("escalated: " + r.Error)
-			pop("mission frame kept for the escalation")
-			save()
-			return r, werr
 		}
-		push("tool: "+last, think("why", "Retry "+last+" after the backoff."))
-		clock.Sleep(share)
-		a.Tools = append(a.Tools, toolCall(last, int64(share*1000), true))
-		pop("ok after retry")
-	case Die:
-		cut := max(1, len(tools)/2)
-		runTools(a, 0, cut)
-		lost := clock.Now()
-		end(a, "lost", 137, "", fmt.Sprintf("signal: killed; worker %s stopped heartbeating at %s", worker.Name, lost.Format(time.TimeOnly)))
-		transient(fmt.Sprintf("worker %s lost: no heartbeat since %s; its lease on this todo expires unless it renews", worker.Name, lost.Format(time.TimeOnly)))
-		clock.Sleep(float64(leaseSeconds) - lost.Sub(start).Seconds())
-		transient("")
-		dead := worker
-		worker = rescuer
-		n.Stack[len(n.Stack)-1].Thoughts = append(n.Stack[len(n.Stack)-1].Thoughts, think("takeover", fmt.Sprintf("%s took over the expired lease from %s and resumes after the last committed step.", worker.Name, dead.Name)))
-		a = attempt()
-		runTools(a, cut, len(tools))
-	default:
-		runTools(a, 0, len(tools))
+		pop("failed: " + status)
+		pop("attempt failed: " + r.Error)
+		pop("mission frame kept for the next attempt")
+		return finish(code, swarm.OutcomeFailed)
 	}
+	from := 0
+	if st.Event == Die {
+		from = max(1, len(tools)/2)
+		n.Stack[len(n.Stack)-1].Thoughts = append(n.Stack[len(n.Stack)-1].Thoughts, think("takeover", fmt.Sprintf("%s took over after the previous worker's lease expired, and resumes after its last committed step.", worker.Name)))
+		save()
+	}
+	runTools(from, len(tools))
 	clock.Sleep(share)
-	learned = append(learned, st.Learns...)
+	learned = st.Learns
 	result := st.Result
 	if result == "" {
 		result = "completed " + mi.ID + "/" + st.ID
 	}
-	end(a, "succeeded", 0, result, "")
-	ex.Outcome, ex.ExitCode = "succeeded", 0
+	out.Text = result
+	out.Stdout = fmt.Sprintf("%d tool calls, %d ok", len(out.ToolCalls), len(out.ToolCalls))
 	pop(result)
 	pop("todo " + st.ID + " done")
 	r.Status, r.Text = swarm.Succeeded, result
-	return r, werr
-}
-
-func ignoreMissing(err error) error {
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return finish(0, swarm.OutcomeSucceeded)
 }
 
 func write(path string, v any) error {

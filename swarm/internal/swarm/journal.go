@@ -46,6 +46,23 @@ type JournalEntry struct {
 	ExitCode *int       `json:"exit_code,omitempty"`
 	Output   *Output    `json:"output,omitempty"` // bounded, when an attempt ends
 	NextAt   *time.Time `json:"next_attempt_at,omitempty"`
+	// Version stamp of the writer, and of the engine when it reports one.
+	Build         string `json:"build,omitempty"`
+	Driver        string `json:"driver,omitempty"`
+	Engine        string `json:"engine,omitempty"`
+	EngineVersion string `json:"engine_version,omitempty"`
+	Model         string `json:"model,omitempty"`
+	// Graph entries (node.*, edge.*, goal.score); Mission is empty.
+	Node     string   `json:"node,omitempty"`
+	NodeKind string   `json:"node_kind,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	Body     string   `json:"body,omitempty"`
+	Author   string   `json:"author,omitempty"`
+	Links    []string `json:"links,omitempty"`
+	Target   string   `json:"target,omitempty"` // edge: Node depends on Target
+	Value    *float64 `json:"value,omitempty"`
+	Metric   string   `json:"metric,omitempty"`
+	Version  string   `json:"version,omitempty"` // what produced a score
 }
 
 const journalName = "journal.jsonl"
@@ -132,6 +149,7 @@ func diff(old *Mission, next Mission) []JournalEntry {
 			e.Result = a.Proof.Text
 		}
 		e.Attempt, e.Worker = a.Attempt, a.Worker
+		e.EngineVersion, e.Model = a.EngineVersion, a.Model
 		if e.Kind == JournalStatus && ok && (prev.Status == Starting || prev.Status == Running) && a.Status != Running {
 			// The attempt ended: keep what it produced.
 			e.Outcome, e.ExitCode, e.Output, e.NextAt = a.Outcome, a.ExitCode, a.Output, a.NextAt
@@ -151,7 +169,10 @@ func (s *Store) appendJournal(entries []JournalEntry) error {
 	now := s.now().UTC()
 	for i := range entries {
 		entries[i].Rev = uint64(len(s.journal)) + uint64(i) + 1
-		entries[i].At = now
+		if entries[i].At.IsZero() {
+			entries[i].At = now
+		}
+		s.stamp.apply(&entries[i])
 		b, err := json.Marshal(entries[i])
 		if err != nil {
 			return err
@@ -205,6 +226,9 @@ func Replay(entries []JournalEntry, rev uint64) map[string]*MissionState {
 	for _, e := range entries {
 		if e.Rev > rev {
 			break
+		}
+		if e.Mission == "" {
+			continue // a graph entry
 		}
 		m := out[e.Mission]
 		if m == nil {

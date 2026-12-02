@@ -25,7 +25,7 @@ type Sample struct {
 	Active   int            `json:"active"`   // starting or running
 	Done     int            `json:"done"`     // cumulative successes
 	Failed   int            `json:"failed"`   // cumulative failures
-	Retries  int            `json:"retries"`  // cumulative driver errors, each retried at the next poll
+	Retries  int            `json:"retries"`  // cumulative retries: driver errors retried at the next poll, and attempts retried by policy
 }
 
 // series is a bounded time series rebuilt from the journal at load and
@@ -46,6 +46,9 @@ func newSeries(limit int) *series {
 }
 
 func (s *series) observe(e JournalEntry, _ []JournalEntry) {
+	if e.Mission == "" {
+		return // graph entries are not todos
+	}
 	if s.actions[e.Mission] == nil {
 		s.actions[e.Mission] = map[string]string{}
 	}
@@ -60,6 +63,9 @@ func (s *series) observe(e JournalEntry, _ []JournalEntry) {
 		s.retries++
 	case JournalStatus:
 		s.actions[e.Mission][e.Action] = e.To
+		if e.To == Pending && (e.From == Running || e.From == Starting) {
+			s.retries++ // an attempt failed and its policy retries it
+		}
 		switch e.To {
 		case Starting, Running:
 			if _, ok := s.started[key]; !ok {
@@ -111,6 +117,10 @@ type Metrics struct {
 	Totals      Sample    `json:"totals"`
 	Utilisation float64   `json:"utilisation"` // active sessions over workers, now
 	PerMinute   int       `json:"done_last_minute"`
+	// Build is this daemon's build; Versions compares attempts by build,
+	// engine version and model.
+	Build    string        `json:"build,omitempty"`
+	Versions []VersionStat `json:"versions,omitempty"`
 }
 
 // Latency is the start-to-end time of finished todos, in seconds.
@@ -514,6 +524,17 @@ func (s *Store) Doctor(in *Insight) Doctor {
 	keys := map[string]map[string]bool{}
 	for _, m := range missions {
 		keys[m.ID] = map[string]bool{}
+	}
+	// Every attempt's run, not only the latest: retried attempts keep
+	// their run directories.
+	s.mu.Lock()
+	for _, e := range s.journal {
+		if e.RunKey != "" && keys[e.Mission] != nil {
+			keys[e.Mission][e.RunKey] = true
+		}
+	}
+	s.mu.Unlock()
+	for _, m := range missions {
 		states := actionStates(m)
 		for _, a := range m.Actions {
 			if a.RunKey != "" {

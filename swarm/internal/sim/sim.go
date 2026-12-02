@@ -21,13 +21,17 @@ import (
 // Invoked reports whether args (os.Args) is a driver or worker invocation,
 // so a binary that embeds the simulator can dispatch to Main.
 func Invoked(args []string) bool {
-	return (len(args) == 2 && (args[1] == "ensure" || args[1] == "inspect")) || (len(args) == 5 && args[1] == "work")
+	return (len(args) == 2 && (args[1] == "ensure" || args[1] == "inspect")) || ((len(args) == 5 || len(args) == 6) && args[1] == "work")
 }
 
 // Main runs the driver protocol (ensure|inspect) or a detached worker.
 func Main() {
-	if len(os.Args) == 5 && os.Args[1] == "work" {
-		if err := work(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+	if (len(os.Args) == 5 || len(os.Args) == 6) && os.Args[1] == "work" {
+		attempt := 1
+		if len(os.Args) == 6 {
+			attempt, _ = strconv.Atoi(os.Args[5])
+		}
+		if err := work(os.Args[2], os.Args[3], os.Args[4], attempt); err != nil {
 			driver.Fail(err)
 		}
 		return
@@ -48,13 +52,6 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	dir := filepath.Join(j.Control, j.Key)
 	receipt := filepath.Join(dir, "receipt.json")
 	r, err := read(receipt)
-	if verb == "inspect" && err == nil && demo.Enabled() {
-		// A demo session in backoff, or whose worker died, answers with
-		// an error until it recovers: swarmd journals it and retries.
-		if msg, ok := demo.Transient(dir); ok {
-			return r, errors.New(msg)
-		}
-	}
 	if verb == "inspect" || !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}
@@ -67,7 +64,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	}
 	// The engine process owns the session and its output file. Its lifetime
 	// is independent of this short driver invocation and of swarmd.
-	cmd := exec.Command(bin, "work", dir, j.Key, j.Mission+"/"+j.Action)
+	cmd := exec.Command(bin, "work", dir, j.Key, j.Mission+"/"+j.Action, strconv.Itoa(max(1, j.Attempt)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return r, err
@@ -85,7 +82,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	return r, errors.New("simulator has not acknowledged the session")
 }
 
-func work(dir, key, label string) error {
+func work(dir, key, label string, attempt int) error {
 	lock, err := os.OpenFile(filepath.Join(dir, "worker.lock"), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return err
@@ -106,7 +103,7 @@ func work(dir, key, label string) error {
 	if err := os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 		return err
 	}
-	r := swarm.Report{Key: key, ID: "sim-" + key, Status: swarm.Running}
+	r := swarm.Report{Key: key, ID: "sim-" + key, Status: swarm.Running, EngineVersion: demo.EngineVersion}
 	mission, step, scripted := demo.Lookup(label)
 	scripted = scripted && demo.Enabled()
 	if scripted {
@@ -116,10 +113,11 @@ func work(dir, key, label string) error {
 		return err
 	}
 	if scripted {
-		// The demo script: attempts with tool calls and output, retries
-		// with backoff, a lost worker taken over, and a mem stack pushed
-		// and popped as the todo progresses.
-		final, err := demo.Play(dir, key, mission, step, demo.RealClock{Speed: demo.Speed()})
+		// The demo script plays this attempt: tool calls and output in
+		// the report, failures swarmd retries under the todo's policy, a
+		// lost worker whose lease expires, and a mem stack pushed and
+		// popped as the todo progresses.
+		final, err := demo.Play(dir, key, attempt, mission, step, demo.RealClock{Speed: demo.Speed()})
 		if err != nil {
 			return err
 		}

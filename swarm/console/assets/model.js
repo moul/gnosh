@@ -1,6 +1,13 @@
 "use strict";
 
 const protocol = "swarm-console/1";
+// The project is in the page URL, /p/<id>/; the console's routes for it are
+// /console/v1/p/<id>/... (unscoped routes address the default project).
+const PROJECT = (typeof location === "object" && /^\/p\/([^/]+)\//.exec(location.pathname) || [])[1] || "";
+function apiURL(path) {
+  if (!PROJECT || !path.startsWith("/console/v1/") || path.startsWith("/console/v1/projects")) return path;
+  return "/console/v1/p/" + PROJECT + path.slice("/console/v1".length);
+}
 const states = {
   open: "To do", active: "In progress", done: "Done", blocked: "Blocked",
   waiting: "Waiting", dropped: "Dropped", failed: "Failed", unknown: "Unknown"

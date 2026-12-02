@@ -29,7 +29,24 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 			bad(w, "after or limit")
 			return
 		}
-		entries, head := s.Journal(after, r.URL.Query().Get("mission"), int(limit))
+		build := r.URL.Query().Get("build")
+		n := int(limit)
+		if build != "" {
+			n = 0
+		}
+		entries, head := s.Journal(after, r.URL.Query().Get("mission"), n)
+		if build != "" {
+			kept := entries[:0]
+			for _, e := range entries {
+				if e.Build == build || (build == Unstamped && e.Build == "") {
+					kept = append(kept, e)
+				}
+			}
+			entries = kept
+			if limit > 0 && len(entries) > int(limit) {
+				entries = entries[:limit]
+			}
+		}
 		write(w, 200, map[string]any{"head": head, "entries": entries})
 	})
 	mux.HandleFunc("GET /v1/journal/state", func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +74,10 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 		write(w, 200, s.Doctor(in))
 	})
 	mux.HandleFunc("GET /v1/metrics", func(w http.ResponseWriter, r *http.Request) {
-		write(w, 200, s.Metrics(in.Workers))
+		m := s.Metrics(in.Workers)
+		m.Versions = s.Versions()
+		m.Build = Build()
+		write(w, 200, m)
 	})
 	mux.HandleFunc("GET /v1/mem", func(w http.ResponseWriter, r *http.Request) {
 		missions, err := s.List()
@@ -83,7 +103,7 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 			return
 		}
 		q := r.URL.Query()
-		attempts, head := s.Attempts(AttemptFilter{Mission: q.Get("mission"), Action: q.Get("action"), Session: q.Get("session"), Worker: q.Get("worker"), Limit: int(limit)})
+		attempts, head := s.Attempts(AttemptFilter{Mission: q.Get("mission"), Action: q.Get("action"), Session: q.Get("session"), Worker: q.Get("worker"), Build: q.Get("build"), Model: q.Get("model"), Limit: int(limit)})
 		write(w, 200, map[string]any{"head": head, "now": s.now().UTC(), "attempts": attempts})
 	})
 	mux.HandleFunc("GET /v1/exec/{id}/{action...}", func(w http.ResponseWriter, r *http.Request) {

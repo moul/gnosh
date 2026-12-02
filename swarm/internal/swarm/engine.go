@@ -20,6 +20,7 @@ type Job struct {
 	Control   string `json:"control_dir"`
 	Prompt    string `json:"prompt"`
 	SessionID string `json:"session_id,omitempty"`
+	Attempt   int    `json:"attempt,omitempty"` // 1-based attempt of the action this run is
 }
 
 type Report struct {
@@ -33,6 +34,10 @@ type Report struct {
 	Output   *Output `json:"output,omitempty"`
 	ExitCode *int    `json:"exit_code,omitempty"`
 	Outcome  string  `json:"outcome,omitempty"`
+	// Optional: the engine's version and the model it ran, recorded on
+	// the attempt so runs compare across versions.
+	EngineVersion string `json:"engine_version,omitempty"`
+	Model         string `json:"model,omitempty"`
 }
 
 type Engine interface {

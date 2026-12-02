@@ -154,11 +154,19 @@ type Attempt struct {
 	Retried   bool       `json:"retried,omitempty"`
 	NextAt    *time.Time `json:"next_attempt_at,omitempty"`
 	Errors    int        `json:"driver_errors,omitempty"` // driver errors while it ran, each retried at the next poll
+	// Version stamp: the swarm build, driver and engine that ran it, and
+	// the engine version and model it reported.
+	Build         string `json:"build,omitempty"`
+	Driver        string `json:"driver,omitempty"`
+	Engine        string `json:"engine,omitempty"`
+	EngineVersion string `json:"engine_version,omitempty"`
+	Model         string `json:"model,omitempty"`
 }
 
 // AttemptFilter selects attempts; empty fields match all.
 type AttemptFilter struct {
 	Mission, Action, Session, Worker string
+	Build, Model                     string // Unstamped matches attempts recorded before stamps
 	Limit                            int // the most recent; 0: all
 }
 
@@ -196,7 +204,7 @@ func replayAttempts(entries []JournalEntry, now time.Time) []Attempt {
 			if n == 0 {
 				n = counts[key]
 			}
-			out = append(out, Attempt{Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: OutcomeRunning})
+			out = append(out, Attempt{Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: OutcomeRunning, Build: e.Build, Driver: e.Driver, Engine: e.Engine})
 			open[key] = len(out) - 1
 		case e.To == Running:
 			out[i].Session = e.Session
@@ -208,6 +216,12 @@ func replayAttempts(entries []JournalEntry, now time.Time) []Attempt {
 			at := e.At
 			a.EndedAt, a.EndRev, a.Outcome = &at, e.Rev, terminalOutcome(e)
 			a.Error, a.ExitCode, a.Output = e.Error, e.ExitCode, e.Output
+			if e.EngineVersion != "" {
+				a.EngineVersion = e.EngineVersion
+			}
+			if e.Model != "" {
+				a.Model = e.Model
+			}
 			if a.Output == nil && e.Result != "" {
 				a.Output = &Output{Text: e.Result}
 			}
@@ -238,7 +252,8 @@ func (s *Store) Attempts(f AttemptFilter) ([]Attempt, uint64) {
 	all := replayAttempts(entries, now)
 	out := []Attempt{}
 	for _, a := range all {
-		if (f.Mission == "" || a.Mission == f.Mission) && (f.Action == "" || a.Action == f.Action) && (f.Session == "" || a.Session == f.Session) && (f.Worker == "" || a.Worker == f.Worker) {
+		if (f.Mission == "" || a.Mission == f.Mission) && (f.Action == "" || a.Action == f.Action) && (f.Session == "" || a.Session == f.Session) && (f.Worker == "" || a.Worker == f.Worker) &&
+			(f.Build == "" || a.Build == f.Build || (f.Build == Unstamped && a.Build == "")) && (f.Model == "" || a.Model == f.Model) {
 			out = append(out, a)
 		}
 	}

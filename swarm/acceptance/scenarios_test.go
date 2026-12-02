@@ -23,7 +23,7 @@ func TestRestart(t *testing.T) {
 	l := newLab(t, "swarmsim", 2)
 	l.env = append(l.env, "SWARM_SIM_MANUAL=1")
 	restartScenario(t, l, func() {}, func(a swarm.Action) {
-		must(t, os.WriteFile(filepath.Join(l.state, "control", "branches", a.RunKey, "release"), nil, 0600))
+		must(t, os.WriteFile(filepath.Join(l.store(), "control", "branches", a.RunKey, "release"), nil, 0600))
 	}, func([]swarm.Action) {})
 }
 

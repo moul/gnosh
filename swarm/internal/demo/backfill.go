@@ -65,6 +65,9 @@ var Backfilled = func() []Mission {
 	return out
 }()
 
+// PreviousBuild stamps the older half of the backfilled week.
+const PreviousBuild = "v1.9.0"
+
 // Fresh reports whether dir holds no Swarm state yet.
 func Fresh(dir string) bool {
 	entries, err := os.ReadDir(filepath.Join(dir, "missions"))
@@ -108,6 +111,9 @@ func Backfill(dir, engine string, seed int64, now time.Time) (int, error) {
 		return 0, err
 	}
 	if err := write(filepath.Join(dir, "settings.json"), map[string]any{"version": 1, "engine": engine}); err != nil {
+		return 0, err
+	}
+	if err := swarm.WriteSchema(dir, swarm.SchemaVersion); err != nil {
 		return 0, err
 	}
 	rng := rand.New(rand.NewSource(seed))
@@ -162,37 +168,54 @@ func Backfill(dir, engine string, seed int64, now time.Time) (int, error) {
 			}
 			step := st
 			step.Seconds = secs
-			key := runKey(rng)
-			session := SessionID(st.Role, key)
-			at(swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Pending, To: swarm.Starting, RunKey: key}, begin)
-			at(swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Starting, To: swarm.Running, RunKey: key, Session: session}, begin.Add(time.Second))
-			retries := 0
-			if p.Day == 3 {
-				retries = 1 + rng.Intn(3)
+			if p.Day == 3 && st.Event == "" {
+				step.Flaky = 1 + rng.Intn(3) // the bad night: 503s, retried by policy
 			}
 			if st.ID == p.Fail {
-				step.Event, retries = GiveUp, Policy.MaxAttempts-1
+				step.Event, step.Flaky = GiveUp, 0
 			}
-			for k := 0; k < retries; k++ {
-				t := begin.Add(time.Duration(secs*(k+1)/(retries+2)) * time.Second)
-				msg := fmt.Sprintf("attempt %d/%d of %s: HTTP 503 Service Unavailable; backing off %s before attempt %d", k+1, Policy.MaxAttempts, st.Tools[len(st.Tools)-1], Policy.Backoff[min(k, 2)], k+2)
-				at(swarm.JournalEntry{Kind: swarm.JournalError, From: swarm.Running, To: swarm.Running, RunKey: key, Session: session, Error: msg}, t)
-				at(swarm.JournalEntry{Kind: swarm.JournalError, From: swarm.Running, To: swarm.Running, RunKey: key, Session: session}, t.Add(time.Duration(3<<min(k, 2))*time.Second))
-			}
-			run := filepath.Join(dir, "control", mi.ID, key)
-			if err := os.MkdirAll(run, 0o700); err != nil {
-				return 0, err
-			}
-			report, err := Play(run, key, mi, step, &FakeClock{T: begin})
-			if err != nil {
-				return 0, err
-			}
-			end := begin.Add(time.Duration(secs) * time.Second)
-			ended[st.ID], state[st.ID] = end, report.Status
-			last := swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Running, To: report.Status, RunKey: key, Session: session, Error: report.Error, Result: report.Text}
-			at(last, end)
+			// Each attempt is its own run, journalled as swarmd journals
+			// attempts under the todo's retry policy.
 			a := &snap.Actions[actionIndex(mi, st.ID)]
-			a.RunKey, a.SessionID, a.Status, a.Error = key, session, report.Status, report.Error
+			t := begin
+			var report swarm.Report
+			for n := 1; ; n++ {
+				key := runKey(rng)
+				session := SessionID(st.Role, key)
+				worker := fmt.Sprintf("w%d", 1+rng.Intn(Workers))
+				run := filepath.Join(dir, "control", mi.ID, key)
+				if err := os.MkdirAll(run, 0o700); err != nil {
+					return 0, err
+				}
+				clock := &FakeClock{T: t}
+				var err error
+				if report, err = Play(run, key, n, mi, step, clock); err != nil {
+					return 0, err
+				}
+				end := maxTime(clock.T, t.Add(2*time.Second))
+				if report.Status == swarm.Succeeded {
+					end = maxTime(end, t.Add(time.Duration(secs)*time.Second))
+				}
+				at(swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Pending, To: swarm.Starting, RunKey: key, Attempt: n, Worker: worker}, t)
+				at(swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Starting, To: swarm.Running, RunKey: key, Session: session, Attempt: n, Worker: worker}, t.Add(time.Second))
+				last := swarm.JournalEntry{Kind: swarm.JournalStatus, From: swarm.Running, To: report.Status, RunKey: key, Session: session, Error: report.Error, Result: report.Text,
+					Attempt: n, Worker: worker, Outcome: report.Outcome, ExitCode: report.ExitCode, Output: report.Output, EngineVersion: report.EngineVersion, Model: report.Model}
+				retry := report.Status == swarm.Failed && n < Policy.MaxAttempts
+				if retry {
+					next := end.Add(Policy.Delay(n))
+					last.To, last.NextAt = swarm.Pending, &next
+				}
+				at(last, end)
+				started := t
+				a.RunKey, a.SessionID, a.Status, a.Error, a.StartedAt = key, session, last.To, report.Error, &started
+				a.Attempt, a.Worker, a.Outcome, a.ExitCode, a.Output = n, worker, report.Outcome, report.ExitCode, report.Output
+				a.EngineVersion, a.Model = report.EngineVersion, report.Model
+				if !retry {
+					ended[st.ID], state[st.ID] = end, report.Status
+					break
+				}
+				t = *last.NextAt
+			}
 			if report.Status == swarm.Succeeded {
 				sum := sha256.Sum256([]byte(report.Text))
 				a.Proof = &swarm.Proof{Text: report.Text, SHA256: hex.EncodeToString(sum[:])}
@@ -210,6 +233,12 @@ func Backfill(dir, engine string, seed int64, now time.Time) (int, error) {
 		e := p.e
 		revs[e.Mission]++
 		e.Rev, e.At, e.MissionRev = uint64(i+1), p.at.UTC(), revs[e.Mission]
+		// The first half of the week ran on the previous release, so the
+		// metrics compare two versions from the start.
+		e.Build, e.Driver, e.Engine = swarm.Build(), "swarm-console", engine
+		if now.Sub(p.at) > 4*24*time.Hour {
+			e.Build = PreviousBuild
+		}
 		snap := snapshots[e.Mission]
 		snap.Revision = e.MissionRev
 		if e.Action != "" {

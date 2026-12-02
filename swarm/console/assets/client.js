@@ -175,7 +175,7 @@ window.addEventListener("hashchange",()=>{kbIndex=-1;render();window.scrollTo(0,
 async function poll(){
   try{
     const params=new URLSearchParams({after:String(needsReset?0:model.cursor),stream:needsReset?"":model.stream});
-    const response=await fetch("/console/v1/feed?"+params,{cache:"no-store",signal:AbortSignal.timeout(6000)});
+    const response=await fetch(apiURL("/console/v1/feed?"+params),{cache:"no-store",signal:AbortSignal.timeout(6000)});
     if(!response.ok)throw Error(`HTTP ${response.status}`);
     const batch=await response.json();
     const before=model.cursor,stream=model.stream;

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,7 +140,9 @@ func TestBackfillReplaysAndIsDeterministic(t *testing.T) {
 		}
 		d := store.Doctor(&swarm.Insight{})
 		for _, c := range d.Checks {
-			if c.Status != swarm.Green && c.ID != "lag" {
+			// "retries" is amber by design: two todos of the week gave up
+			// after their policy's four attempts.
+			if c.Status != swarm.Green && c.ID != "lag" && c.ID != "retries" {
 				t.Fatalf("doctor %s: %s %s", c.ID, c.Status, c.Detail)
 			}
 		}
@@ -161,52 +164,69 @@ func TestBackfillReplaysAndIsDeterministic(t *testing.T) {
 	}
 }
 
-func play(t *testing.T, label string) (swarm.Report, Execution, Notes) {
+// play runs attempts of label until one succeeds or the policy is spent,
+// as swarmd would, and returns every report and the last mem stack.
+func play(t *testing.T, label string) ([]swarm.Report, Notes) {
 	t.Helper()
 	mi, st, ok := Lookup(label)
 	if !ok {
 		t.Fatalf("no step %s", label)
 	}
-	dir := t.TempDir()
-	r, err := Play(dir, "0123abcd-0000-4000-8000-000000000000", mi, st, &FakeClock{T: time.Unix(0, 0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ex Execution
+	var reports []swarm.Report
 	var n Notes
-	for name, v := range map[string]any{AttemptFile: &ex, MemFile: &n} {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || json.Unmarshal(b, v) != nil {
-			t.Fatalf("%s: %v", name, err)
+	for attempt := 1; attempt <= Policy.MaxAttempts; attempt++ {
+		dir := t.TempDir()
+		r, err := Play(dir, "0123abcd-0000-4000-8000-00000000000"+string(rune('0'+attempt)), attempt, mi, st, &FakeClock{T: time.Unix(0, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports = append(reports, r)
+		b, err := os.ReadFile(filepath.Join(dir, MemFile))
+		if err != nil || json.Unmarshal(b, &n) != nil {
+			t.Fatalf("%s: %v", MemFile, err)
+		}
+		if r.Output == nil || r.ExitCode == nil || r.Outcome == "" || r.Model != Model || r.EngineVersion != EngineVersion {
+			t.Fatalf("attempt %d without its record: %+v", attempt, r)
+		}
+		if r.Status == swarm.Succeeded {
+			break
 		}
 	}
-	if _, ok := Transient(dir); ok {
-		t.Fatal("transient error left behind")
-	}
-	return r, ex, n
+	return reports, n
 }
 
 func TestPlayScripts(t *testing.T) {
-	r, ex, n := play(t, "storage-migration/schema/backfill")
-	if r.Status != swarm.Succeeded || len(ex.Attempts) != 2 || ex.Attempts[0].Outcome != "lost" || ex.Attempts[0].ExitCode != 137 || ex.Attempts[0].Worker == ex.Attempts[1].Worker {
-		t.Fatalf("takeover: %+v", ex)
+	rs, n := play(t, "storage-migration/schema/backfill")
+	if len(rs) != 2 || rs[0].Status != swarm.Failed || *rs[0].ExitCode != 137 || rs[1].Status != swarm.Succeeded {
+		t.Fatalf("takeover: %+v", rs)
 	}
 	if len(n.Stack) != 0 || len(n.Popped) < 4 {
 		t.Fatalf("stack not popped: %+v", n)
 	}
-	r, ex, _ = play(t, "gas-benchmarks/harness/acquire-renew")
-	if r.Status != swarm.Succeeded || len(ex.Attempts) != 3 || ex.Attempts[0].Stderr == "" || ex.Retry.MaxAttempts != 4 {
-		t.Fatalf("rate limit: %+v", ex)
+	rs, _ = play(t, "gas-benchmarks/harness/acquire-renew")
+	if len(rs) != 3 || rs[0].Output.Stderr == "" || *rs[0].ExitCode != 75 || rs[2].Status != swarm.Succeeded {
+		t.Fatalf("rate limit: %+v", rs)
 	}
-	r, ex, _ = play(t, "release-pipeline/sign/upload-mirror")
-	if r.Status != swarm.Failed || len(ex.Attempts) != 4 || ex.Outcome != "failed" || r.Error == "" {
-		t.Fatalf("give up: %+v %+v", r, ex)
+	rs, _ = play(t, "release-pipeline/sign/upload-mirror")
+	if len(rs) != Policy.MaxAttempts || rs[3].Status != swarm.Failed || !strings.Contains(rs[3].Error, "gave up") {
+		t.Fatalf("give up: %+v", rs)
 	}
-	r, ex, n = play(t, "validator-research/synthesis")
-	if r.Status != swarm.Succeeded || len(ex.Attempts[0].Tools) == 0 || ex.Attempts[0].Output == "" {
-		t.Fatalf("research: %+v", ex)
+	rs, n = play(t, "validator-research/synthesis")
+	if len(rs) != 1 || len(rs[0].Output.ToolCalls) == 0 || rs[0].Output.Text == "" || *rs[0].ExitCode != 0 {
+		t.Fatalf("research: %+v", rs)
 	}
-	if len(n.Facts) < 2 || n.Worker != "dov" {
+	if len(n.Facts) < 2 || n.Worker == "" {
 		t.Fatalf("research mem: %+v", n)
+	}
+}
+
+// The demo's todos carry the policy swarmd retries them under.
+func TestDefinitionsCarryRetryPolicy(t *testing.T) {
+	for _, mi := range Missions {
+		for _, a := range mi.Definition().Actions {
+			if a.Kind == "gnosh" && (a.Retry == nil || a.Retry.MaxAttempts != Policy.MaxAttempts) {
+				t.Fatalf("%s/%s has no retry policy", mi.ID, a.ID)
+			}
+		}
 	}
 }

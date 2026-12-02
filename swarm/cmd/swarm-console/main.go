@@ -24,6 +24,7 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 	"github.com/gnosh-ai/gnosh/swarm/internal/sim"
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
 func main() {
@@ -108,13 +109,21 @@ func run() error {
 		}
 		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second, Log: logs}
 		fresh := false
+		// A store written before projects becomes the "demo" project here.
+		project := swarm.ProjectDir(state, swarm.DefaultProject)
+		if *seedDemo {
+			cfg.DefaultTitle = swarm.LegacyTitle
+		}
+		if err := daemon.Prepare(state, cfg.DefaultTitle); err != nil {
+			return err
+		}
 		if *seedDemo {
 			cfg.StuckAfter = demo.StuckAfter(*demoSpeed)
 			if *drv == "" && (*engineID == "" || *engineID == "sim-v1") {
 				// The history is written before swarmd opens the store, so
 				// it replays like any journal; a store with state gets none.
-				if fresh = demo.Fresh(state); fresh {
-					n, err := demo.Backfill(state, "sim-v1", *demoSeed, time.Now())
+				if fresh = demo.Fresh(project); fresh {
+					n, err := demo.Backfill(project, "sim-v1", *demoSeed, time.Now())
 					if err != nil {
 						return fmt.Errorf("seed demo history: %w", err)
 					}
@@ -144,7 +153,7 @@ func run() error {
 		fmt.Fprintf(os.Stderr, "swarmd: %s\n", *socket)
 		if *seedDemo {
 			n := 0
-			if fresh || demo.Fresh(state) {
+			if fresh || demo.Fresh(project) {
 				if n, err = demo.Seed(ctx, *socket); err != nil {
 					cancel()
 					<-daemonDone

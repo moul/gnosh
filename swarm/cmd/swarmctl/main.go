@@ -35,6 +35,13 @@ func main() {
 	}
 }
 
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
 func run(ctx context.Context, args []string, input io.Reader, output, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("swarmctl", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
@@ -48,10 +55,16 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 		fmt.Fprintln(diagnostics, "Each operation reads one JSON object from its argument or stdin. The mcp command uses stdio.")
 		fs.PrintDefaults()
 	}
+	project := fs.String("project", envOr("SWARM_PROJECT", "demo"), "project ID for project and graph commands (or SWARM_PROJECT)")
+	usage := fs.Usage
+	fs.Usage = func() { usage(); fmt.Fprintln(diagnostics, graphUsage) }
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	rest := fs.Args()
+	if len(rest) > 0 && graphCommands[rest[0]] {
+		return runGraph(ctx, *socket, *project, rest, input, output, diagnostics)
+	}
 	if len(rest) < 1 || len(rest) > 2 {
 		fs.Usage()
 		return errors.New("expected one command and optional JSON input")

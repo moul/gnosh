@@ -1,0 +1,21 @@
+/* Projects, notes, goals, timeline, versions (project.js) */
+.project-select{max-width:220px;padding:5px 28px 5px 9px;font-size:.8rem}
+.postits{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:14px;padding:16px 20px}
+.postit{background:#fff7c2;border:1px solid #eadb85;border-radius:3px 3px 14px 3px;padding:12px 14px;box-shadow:2px 3px 0 #e6d57a66;transform:rotate(-.4deg)}
+.postit:nth-child(2n){transform:rotate(.5deg)}.postit.done{background:#eef7d9;border-color:#c9dfa5;box-shadow:2px 3px 0 #c9dfa566}
+.postit header{display:flex;gap:8px;align-items:center;justify-content:space-between}.postit h3{margin:8px 0 4px;font-size:1rem;letter-spacing:-.02em}
+.postit-body{white-space:pre-wrap;font-size:.86rem;color:#4b4a2c;margin:0 0 8px}.postit footer{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:.75rem;color:#6b6a45;padding:0;margin:0}
+.section-title{font-size:1.1rem;margin:22px 0 10px;letter-spacing:-.02em}.goal-panel>p{padding:0 20px;margin:12px 0}.goal-panel table{margin-top:6px}
+.score-chart{display:block;width:100%;max-width:640px;height:auto;margin:6px 20px}.score-chart .axis{stroke:#cfd8cd}.score-chart .score-line{fill:none;stroke:#7c8f80;stroke-width:1.5}.score-chart text{font-size:11px;fill:#65766a}
+.ver-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:middle}.ver-line{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.78rem;color:var(--muted);margin:0 0 10px}
+.tl-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:12px 20px;border-bottom:1px solid var(--line)}.tl-controls input[type=range]{flex:1;min-width:160px}.tl-controls label{display:flex;gap:6px;align-items:center;font-size:.82rem;color:var(--muted)}
+.tl-canvas{overflow:auto;padding:10px;background:#fbfcf9}.tl-graph text.t{font-size:13px;font-weight:600;fill:#1a2921}.tl-graph text.s{font-size:11px;fill:#53665a}
+.tl-graph .edge{fill:none;stroke:#9fb0a2;stroke-width:1.5}.tl-graph marker path{fill:#9fb0a2}
+.tl-node .tl-shape{fill:#fff;stroke:#b8c6b8;stroke-width:1.4}.tl-node.mission .tl-shape{fill:#f2f6f0}.tl-node.goal .tl-shape{stroke-width:2.4;stroke:#3b7d50}
+.tl-node.note .tl-shape{fill:#fff3a8;stroke:#d9c45a}.tl-node.note.done .tl-shape{fill:#e9f5cf;stroke:#a9c97a}
+.tl-node.done .tl-shape{stroke:#338659}.tl-node.active .tl-shape{stroke:#2f6fd0;stroke-dasharray:5 3}.tl-node.failed .tl-shape{stroke:#b3402f}
+.tl-new{animation:tl-in .7s ease-out}@keyframes tl-in{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.tl-new{animation:none}}
+.tl-list{list-style:none;margin:0 0 0 28px;padding:8px 20px;max-height:420px;overflow:auto;border-left:2px solid #d9e1d8}
+.tl-list li a{display:flex;gap:12px;align-items:baseline;padding:5px 0;font-size:.85rem;color:var(--muted)}.tl-list li.past a{color:var(--ink)}.tl-list li.current a{font-weight:650;color:#235e3d}
+.tl-list li time{font-size:.74rem;min-width:118px}.tl-list li code{margin-left:auto;font-size:.7rem}

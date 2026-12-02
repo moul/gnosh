@@ -27,6 +27,7 @@ type Store struct {
 	series   *series
 	observe  func(JournalEntry)
 	now      func() time.Time
+	stamp    Stamp
 }
 
 type settings struct {
@@ -57,7 +58,11 @@ func Open(dir, engine string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("state directory is locked: %w", err)
 	}
-	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(4000), now: time.Now}
+	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(4000), now: time.Now, stamp: Stamp{Build: Build(), Engine: engine}}
+	if err := migrate(dir); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if err := s.load(engine); err != nil {
 		s.Close()
 		return nil, err

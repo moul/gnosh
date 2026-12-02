@@ -90,7 +90,9 @@ func TestSeedDemoFastClock(t *testing.T) {
 		for _, e := range j.Entries {
 			key := e.Mission + "/" + e.Action
 			switch {
-			case key == "storage-migration/schema/backfill" && e.Kind == "action.error" && strings.Contains(e.Error, "lost"):
+			// The lost worker's attempt fails and swarmd retries it under
+			// the todo's policy: a store attempt, not a driver error.
+			case key == "storage-migration/schema/backfill" && e.Kind == "action.status" && e.To == "pending" && strings.Contains(e.Error, "lost"):
 				lost = true
 			case key == "storage-migration/schema/backfill" && e.To == "succeeded" && lost:
 				took = true

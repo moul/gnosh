@@ -61,6 +61,9 @@ type Action struct {
 	Outcome   string     `json:"outcome,omitempty"`         // of the last finished attempt
 	ExitCode  *int       `json:"exit_code,omitempty"`
 	Output    *Output    `json:"output,omitempty"` // bounded
+	// What the engine reported running the current or last attempt.
+	EngineVersion string `json:"engine_version,omitempty"`
+	Model         string `json:"model,omitempty"`
 }
 
 type Proof struct {

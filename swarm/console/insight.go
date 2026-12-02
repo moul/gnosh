@@ -69,9 +69,9 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 					q.Set(p, v)
 				}
 			}
-			body, code, err := get(r.Context(), path(r), q)
+			body, code, err := get(r.Context(), scope(r, path(r)), q)
 			if err != nil {
-				cfg.Log.Logf(logring.Warn, "console", "", "", "", "daemon %s: %v", path(r), err)
+				cfg.Log.Logf(logring.Warn, "console", "", "", "", "daemon %s: %v", scope(r, path(r)), err)
 				sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "daemon unavailable"})
 				return
 			}
@@ -79,14 +79,45 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 		}
 	}
 	fixed := func(p string) func(*http.Request) string { return func(*http.Request) string { return p } }
-	mux.HandleFunc("GET /console/v1/history", proxy(fixed("/v1/journal"), "after", "limit", "mission"))
-	mux.HandleFunc("GET /console/v1/history/state", proxy(fixed("/v1/journal/state"), "rev"))
-	mux.HandleFunc("GET /console/v1/metrics", proxy(fixed("/v1/metrics")))
-	mux.HandleFunc("GET /console/v1/mem", proxy(fixed("/v1/mem")))
-	mux.HandleFunc("GET /console/v1/mem/{id}", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) }))
-	mux.HandleFunc("GET /console/v1/mem/{id}/stack", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) + "/stack" }, "session", "rev"))
-	mux.HandleFunc("GET /console/v1/attempts", proxy(fixed("/v1/attempts"), "mission", "action", "session", "worker", "limit"))
-	mux.HandleFunc("GET /console/v1/exec/{id}/{action...}", proxy(func(r *http.Request) string {
+	mux.HandleFunc("GET /console/v1/projects", proxy(fixed("/v1/projects")))
+	var historyMu sync.Mutex
+	histories := map[string]*doctorHistory{}
+	// Every view route exists unscoped (the default project) and scoped
+	// to a project: /console/v1/p/{project}/...
+	for _, base := range []string{"/console/v1", "/console/v1/p/{project}"} {
+		insightProjectRoutes(mux, cfg, base, client, proxy, fixed, sendJSON, get, func(project string) *doctorHistory {
+			historyMu.Lock()
+			defer historyMu.Unlock()
+			if histories[project] == nil {
+				histories[project] = &doctorHistory{limit: 360}
+			}
+			return histories[project]
+		})
+	}
+}
+
+// scope rewrites a daemon /v1 path to the request's project.
+func scope(r *http.Request, path string) string {
+	if id := r.PathValue("project"); id != "" && strings.HasPrefix(path, "/v1/") && path != "/v1/projects" {
+		return "/v1/p/" + url.PathEscape(id) + strings.TrimPrefix(path, "/v1")
+	}
+	return path
+}
+
+func insightProjectRoutes(mux *http.ServeMux, cfg Config, base string, client *http.Client,
+	proxy func(func(*http.Request) string, ...string) http.HandlerFunc, fixed func(string) func(*http.Request) string,
+	sendJSON func(http.ResponseWriter, int, any), get getter, historyOf func(string) *doctorHistory) {
+	mux.HandleFunc("GET "+base+"/graph", proxy(fixed("/v1/graph"), "rev"))
+	mux.HandleFunc("GET "+base+"/notes", proxy(fixed("/v1/notes")))
+	mux.HandleFunc("GET "+base+"/goals/{id}/scores", proxy(func(r *http.Request) string { return "/v1/goals/" + url.PathEscape(r.PathValue("id")) + "/scores" }))
+	mux.HandleFunc("GET "+base+"/history", proxy(fixed("/v1/journal"), "after", "limit", "mission", "build"))
+	mux.HandleFunc("GET "+base+"/history/state", proxy(fixed("/v1/journal/state"), "rev"))
+	mux.HandleFunc("GET "+base+"/metrics", proxy(fixed("/v1/metrics")))
+	mux.HandleFunc("GET "+base+"/mem", proxy(fixed("/v1/mem")))
+	mux.HandleFunc("GET "+base+"/mem/{id}", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) }))
+	mux.HandleFunc("GET "+base+"/mem/{id}/stack", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) + "/stack" }, "session", "rev"))
+	mux.HandleFunc("GET "+base+"/attempts", proxy(fixed("/v1/attempts"), "mission", "action", "session", "worker", "build", "model", "limit"))
+	mux.HandleFunc("GET "+base+"/exec/{id}/{action...}", proxy(func(r *http.Request) string {
 		parts := strings.Split(r.PathValue("action"), "/")
 		for i, p := range parts {
 			parts[i] = url.PathEscape(p)
@@ -94,7 +125,7 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 		return "/v1/exec/" + url.PathEscape(r.PathValue("id")) + "/" + strings.Join(parts, "/")
 	}))
 	logs := proxy(fixed("/v1/logs"), "after", "limit", "level", "mission", "session", "source", "q")
-	mux.HandleFunc("GET /console/v1/logs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+base+"/logs", func(w http.ResponseWriter, r *http.Request) {
 		if client != nil {
 			logs(w, r)
 			return
@@ -115,19 +146,22 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 		entries, last := cfg.Log.Query(logring.Filter{After: after, Level: q.Get("level"), Mission: q.Get("mission"), Session: q.Get("session"), Source: q.Get("source"), Text: q.Get("q"), Limit: int(limit)})
 		sendJSON(w, 200, map[string]any{"last": last, "capacity": cfg.Log.Cap(), "entries": entries})
 	})
-	history := &doctorHistory{limit: 360}
-	mux.HandleFunc("GET /console/v1/doctor", func(w http.ResponseWriter, r *http.Request) {
-		d := doctor(r.Context(), client != nil, get)
+	history := func(r *http.Request) *doctorHistory { return historyOf(r.PathValue("project")) }
+	mux.HandleFunc("GET "+base+"/doctor", func(w http.ResponseWriter, r *http.Request) {
+		d := doctor(r.Context(), client != nil, func(ctx context.Context, p string, q url.Values) ([]byte, int, error) {
+			return get(ctx, scope(r, p), q)
+		})
 		for i := range d.Checks {
 			if d.Checks[i].Area == "" {
 				d.Checks[i].Area = swarm.CheckArea(d.Checks[i].ID)
 			}
 		}
-		history.add(d)
+		history(r).add(d)
 		sendJSON(w, 200, d)
 	})
-	mux.HandleFunc("GET /console/v1/doctor/history", func(w http.ResponseWriter, r *http.Request) {
-		sendJSON(w, 200, map[string]any{"limit": history.limit, "runs": history.list()})
+	mux.HandleFunc("GET "+base+"/doctor/history", func(w http.ResponseWriter, r *http.Request) {
+		h := history(r)
+		sendJSON(w, 200, map[string]any{"limit": h.limit, "runs": h.list()})
 	})
 }
 

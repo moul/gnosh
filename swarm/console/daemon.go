@@ -7,9 +7,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
 type daemonAction struct {
@@ -57,7 +60,21 @@ func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 	}}
 	client := &http.Client{Timeout: 4 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(r *http.Request) (string, []event, error) {
-		req, err := http.NewRequestWithContext(r.Context(), "GET", "http://swarm/v1/missions", nil)
+		meta := meta
+		if id := r.PathValue("project"); id != "" && id != swarm.DefaultProject {
+			// Another project: its own title, no programme metadata.
+			meta = roadmapMetadata{Title: id}
+			if req, err := http.NewRequestWithContext(r.Context(), "GET", "http://swarm/v1/projects/"+url.PathEscape(id), nil); err == nil {
+				if resp, err := client.Do(req); err == nil {
+					var p struct{ Title string }
+					if resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&p) == nil && p.Title != "" {
+						meta.Title = p.Title
+					}
+					resp.Body.Close()
+				}
+			}
+		}
+		req, err := http.NewRequestWithContext(r.Context(), "GET", "http://swarm"+scope(r, "/v1/missions"), nil)
 		if err != nil {
 			return "", nil, err
 		}
