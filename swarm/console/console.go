@@ -1,4 +1,4 @@
-// Package console serves the read-only Swarm console and exports its offline
+// Package console serves the Swarm console and exports its offline
 // demo. The static assets are embedded, so one binary carries the whole UI.
 package console
 
@@ -101,6 +101,10 @@ type Config struct {
 	// LoopbackOnly rejects requests whose Host header is not loopback, which
 	// guards a loopback listener against DNS rebinding.
 	LoopbackOnly bool
+	// IdentityHeader is set by the authenticating proxy on a loopback listener.
+	IdentityHeader string
+	// Admins is a comma-separated list of case-sensitive proxy identities.
+	Admins string
 	// Log receives the console's own lines and, without a daemon, backs the
 	// Log view. Nil keeps a small private ring.
 	Log *logring.Ring
@@ -108,6 +112,9 @@ type Config struct {
 
 // Handler returns the console HTTP handler.
 func Handler(cfg Config) (http.Handler, error) {
+	if cfg.IdentityHeader != "" && !cfg.LoopbackOnly {
+		return nil, errors.New("the identity header requires a loopback listener")
+	}
 	if cfg.Step < 0 {
 		return nil, errors.New("invalid simulator step")
 	}
@@ -137,7 +144,12 @@ func Handler(cfg Config) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /console/v1/feed", feedHandler(source, read))
 	mux.HandleFunc("GET /console/v1/p/{project}/feed", feedHandler(source, read))
-	insightRoutes(mux, cfg)
+	access := newAccessPolicy(cfg)
+	mux.HandleFunc("GET /api/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(access.resolve(r))
+	})
+	insightRoutes(mux, cfg, access)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})

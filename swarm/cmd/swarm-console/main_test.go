@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,38 @@ import (
 	"testing"
 	"time"
 )
+
+func TestIdentityListener(t *testing.T) {
+	for _, tt := range []struct {
+		addr, header string
+		refuse       bool
+	}{
+		{"127.0.0.1:0", "X-Console-Identity", false},
+		{"[::1]:0", "X-Console-Identity", false},
+		{":0", "X-Console-Identity", true},
+		{"0.0.0.0:0", "X-Console-Identity", true},
+		{"[::]:0", "X-Console-Identity", true},
+		{"192.0.2.1:0", "X-Console-Identity", true},
+		{":0", "", false},
+	} {
+		t.Run(tt.addr+tt.header, func(t *testing.T) {
+			ln, _, err := listenConsole(tt.addr, tt.header)
+			if tt.addr == "[::1]:0" && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
+				t.Skip("IPv6 loopback is unavailable")
+			}
+			if ln != nil {
+				defer ln.Close()
+			}
+			if tt.refuse {
+				if err == nil || !strings.Contains(err.Error(), "-identity-header requires a loopback -listen address") {
+					t.Fatalf("unexpected listener result: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // TestOneBinaryDeploy builds swarm-console, runs it with only -listen and
 // -data, submits a mission over the embedded swarmd socket and waits for the

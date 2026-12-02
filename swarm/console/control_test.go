@@ -37,7 +37,7 @@ func TestSchedulerStatus(t *testing.T) {
 					t.Fatal(path)
 				}
 				return []byte(tt.upstream), tt.code, nil
-			})
+			}, accessPolicy{})
 			code, body := route(t, mux, "/console/v1/p/garden/autopilot/status")
 			if tt.code == 503 {
 				if code != 503 {
@@ -64,7 +64,7 @@ func TestEnabledControlForwardsOnlyPauseAndResume(t *testing.T) {
 	})}
 	mux := http.NewServeMux()
 	for _, base := range []string{"/console/v1", "/console/v1/p/{project}"} {
-		controlRoutes(mux, base, client, nil)
+		controlRoutes(mux, base, client, nil, newAccessPolicy(Config{DaemonSocket: "test.sock"}))
 	}
 	for _, tc := range []struct {
 		path, body string

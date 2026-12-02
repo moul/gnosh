@@ -44,6 +44,8 @@ body>footer button,.soft-btn,.time-label button{font:600 12px Inter,sans-serif;b
 .activity-signal svg{display:block;width:100%;height:34px;fill:currentColor}
 .activity-signal small{display:block;font:10px var(--mono);margin-top:5px}
 .control-wrap{display:grid;justify-items:center;gap:4px;text-align:center;max-width:220px}
+.readonly-badge{border:1px solid currentColor;border-radius:1em;padding:1px 7px}
+.decision-actions{display:flex;gap:6px;padding:4px 15px 9px}
 .control-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:43px;padding:0 17px;border-radius:6px;border:1px solid #b5e3b2;background:#c4edb9;color:#162e24;font-weight:670;font-size:14px}
 .control-btn:disabled{opacity:1;cursor:default}
 .work-card,.map-card{min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--white);overflow:hidden}

@@ -29,11 +29,28 @@ An optional `-roadmap FILE.json` supplies an object with a title and an objectiv
 
 When `-listen` is a loopback address the server also requires a loopback `Host` header, which guards against DNS rebinding. Listening on another address (for example `:7341` in a container) drops that check; put the console behind an authenticating proxy, since it shows prompts and proofs. `GET /healthz` answers `ok`.
 
+## Viewer and admin access
+
+To enable roles on a daemon-backed console, configure an authenticating reverse proxy and start the console on loopback.
+
+```sh
+go run ./cmd/swarm-console -data .run/data -listen 127.0.0.1:7341 \
+  -identity-header X-Console-Identity -admins ops,reviewers
+```
+
+The console trusts this header because its listener is restricted to loopback. The proxy **MUST strip any client-supplied copy of the identity header and set the header itself** from the authenticated identity. It must send a loopback `Host` header to the console. Restrict direct access to the listener to trusted local processes, since they can also set the header. The console refuses to start with `-identity-header` on a non-loopback listen address.
+
+`-admins` takes a comma-separated list and defaults to `SWARM_CONSOLE_ADMINS`. An explicit flag overrides the environment, including an empty list. Each request needs one header value matching a listed identity exactly, including case, for admin access. All other requests have viewer access. Viewers can open every read view and see a **read-only** badge in the control room. Write requests from viewers return HTTP 403 with a JSON error. `GET /api/whoami` returns the effective role and includes the identity only for a recognized admin.
+
+Admins can pause, resume or step the scheduler and act on items under **Needs a human**. Approving or rejecting a gate requires a comment. Marking a human action done accepts an optional completion note. These actions write through the daemon socket.
+
+With the default empty `-identity-header`, the legacy behavior applies. `SWARM_CONSOLE_CONTROL_STUB=1` enables pause and resume on a daemon-backed console. When roles are enabled, only the admin list grants write access.
+
 ## Connected contract
 
 The console reads `GET /v1/missions` through the daemon's Unix socket and serves it to the browser. The projection preserves action paths, dependencies, prompts, session IDs, run keys, revisions and proof text and digest. Pending operator inputs appear as checkpoints when their prerequisites have succeeded. Each new snapshot replaces the previous projection. During a socket outage the browser retains its last view and retries. Reads use the selected project.
 
-The switcher opens each project under `/p/PROJECT/`. Home reads the effective scheduler mode and human queue from `GET /console/v1/p/PROJECT/autopilot/status`. The unscoped status route supplies the daemon-wide queue. A globally paused or draining scheduler holds every project. By default the button displays **Read-only control**. Setting `SWARM_CONSOLE_CONTROL_STUB=1` on a daemon-backed console enables real pause and resume writes. The project button posts a JSON action to `/console/v1/p/PROJECT/autopilot/control`. Its unscoped counterpart operates on the whole daemon. Human decisions use swarmctl.
+The switcher opens each project under `/p/PROJECT/`. Home reads the effective scheduler mode and human queue from `GET /console/v1/p/PROJECT/autopilot/status`. The unscoped status route supplies the daemon-wide queue. A globally paused or draining scheduler holds every project. Scheduler buttons post a JSON object with an `action` to `/console/v1/p/PROJECT/autopilot/control`. Its unscoped counterpart operates on the whole daemon. Checkpoint buttons post a JSON object with a `message` to `gate/approve/MISSION/ACTION`, `gate/reject/MISSION/ACTION` or `human/done/MISSION/ACTION` under the queued item's project.
 
 The timeline uses durable daemon journal revisions or demo event sequence numbers. Select **Follow latest** to release a pinned event. `#/timeline/REV` opens that event directly. Graph links use `#/graph` for the programme, `#/graph/@roadmap` for the roadmap, `#/graph/MISSION` for a mission, `#/graph/MISSION/TODO` for a todo and `#/graph/MISSION/TODO/attempt/N` for an attempt. A slash inside a todo ID is encoded as `%2F`. The demo also records causal observations and plan changes. Live nodes and journal entries show the recorded reason and link to the causal revision. Notes and scored goals use `#/graph/@project/ID`. **More → Graph replay** opens the project graph as it stood at each step.
 
@@ -56,4 +73,4 @@ Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION
 
 Needs Node 20 and Playwright with its Chromium installed. Set `PLAYWRIGHT_MODULE` to an existing Playwright module if needed. From `swarm/` run `make browser-check`, which builds `swarm-console`, `swarmd` and `swarmsim` into `console/.work/`, exports the demo and runs `node browser.cjs`.
 
-The check walks the offline demo, then seeds two concurrent missions in a temporary state directory, verifies the same session IDs and simulator PIDs after restarting swarmd, and checks that each proof appears on the correct mission. It also verifies that a project pause and resume leave the global mode running, and exercises phone layouts, graph gestures, cause links and timeline scrubbing. Desktop and phone screenshots go in `.work/` by default. Set `SWARM_UX_DIR` to choose their destination.
+The check walks the offline demo, then seeds two concurrent missions in a temporary state directory, verifies the same session IDs and simulator PIDs after restarting swarmd, and checks that each proof appears on the correct mission. It verifies the viewer badge, all six admin actions and the legacy project controls. It also exercises phone layouts, graph gestures, cause links and timeline scrubbing. Desktop and phone screenshots go in `.work/` by default. Set `SWARM_UX_DIR` to choose their destination.

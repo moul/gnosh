@@ -46,6 +46,7 @@ function runStatus(running){
   const inherited=PROJECT&&["paused","draining"].includes(globalMode);
   const resume=["paused","draining"].includes(status.state);
   const disabled=!status.control_enabled||inherited||stale||postingControl;
+  const viewer=status.role==="viewer";
   const scopeLabel=PROJECT?"project":"swarm";
   const events=workEvents(),last=Date.parse(events.at(-1)?.at);
   const bins=Array(32).fill(0);
@@ -58,14 +59,26 @@ function runStatus(running){
   const bars=bins.map((n,i)=>`<rect x="${i*5}" y="${29-25*n/max}" width="3" height="${1+25*n/max}" rx="1"/>`).join("");
   return `<section class="status-banner"><div class="status-main"><div class="status-symbol">${icon(title==="Paused"?"pause":running?"pulse":"signal",29)}</div><div><div class="banner-label">Swarm status</div><strong>${esc(title)}</strong><small>${esc(caption)}</small></div></div>
     ${events.length?`<div class="activity-signal"><svg viewBox="0 0 160 32" aria-label="Events per 30 seconds">${bars}</svg><small>Event activity · 16 min</small></div>`:""}
-    <div class="control-wrap"><button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button><small id="control-note" role="status">${esc(controlMessage||(!status.control_enabled?"Read-only control":inherited?"Paused across projects":"Project control"))}</small></div></section>`;
+    <div class="control-wrap"><button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button>
+    ${status.role==="admin"&&status.control_enabled?`<button class="control-btn" data-intent="step" ${disabled||status.state==="step"?"disabled":""}>Step ${scopeLabel}</button>`:""}
+    <small id="control-note" role="status" ${viewer?'class="readonly-badge"':""}>${esc(viewer?"read-only":controlMessage||(!status.control_enabled?"Read-only control":inherited?"Paused across projects":"Project control"))}</small></div></section>`;
 }
 document.addEventListener("click",async e=>{
-  const button=e.target.closest("#autopilot-toggle");
-  if(!button||button.disabled||postingControl||offline||!insight.data.overview?.status.control_enabled)return;
+  const button=e.target.closest("button[data-intent],button[data-decision]");
+  if(!button||button.disabled||postingControl||offline||!online||!insight.data.overview?.status.control_enabled)return;
+  let path=apiURL("/console/v1/autopilot/control"),body={action:button.dataset.intent};
+  if(button.dataset.decision){
+    const message=window.prompt(button.dataset.decision==="done"?"Completion note (optional)":"Review comment");
+    if(message===null)return;
+    if(button.dataset.decision!=="done"&&!message.trim()){
+      controlMessage="Enter a comment for the gate decision.";render();return;
+    }
+    path=button.dataset.path;
+    body={message};
+  }
   postingControl=true;button.disabled=true;
   try{
-    const r=await fetch(apiURL("/console/v1/autopilot/control"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:button.dataset.intent}),signal:AbortSignal.timeout(6000)});
+    const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
     controlMessage=r.ok?"":(await r.json()).error||"Control unavailable";
   }catch{controlMessage="Control unavailable"}
   finally{postingControl=false;await refreshInsight();render()}
@@ -98,7 +111,17 @@ function gateCard(){
     return list.map(h=>{
       const graph=frameHref(h.mission,h.id);
       const href=h.href||(h.project&&h.project!==PROJECT?"/p/"+encodeURIComponent(h.project)+"/"+graph:graph);
-      return `<a class="gate-row" href="${esc(href)}"><div><strong>${esc(h.prompt||h.id)}</strong><small>${esc([h.project,h.mission,h.kind].filter(Boolean).join(" · "))}</small></div>${icon("chevron",16)}</a>`;
+      const link=`<a class="gate-row" href="${esc(href)}"><div><strong>${esc(h.prompt||h.id)}</strong><small>${esc([h.project,h.mission,h.kind].filter(Boolean).join(" · "))}</small></div>${icon("chevron",16)}</a>`;
+      if(status?.role!=="admin"||!status.control_enabled)return link;
+      const base=h.project?"/console/v1/p/"+encodeURIComponent(h.project)+"/":apiURL("/console/v1/");
+      const node=[h.mission,...h.id.split("/")].map(encodeURIComponent).join("/");
+      const actions=h.kind==="gate"?["approve","reject"]:h.kind==="human"?["done"]:[];
+      const buttons=actions.map(action=>{
+        const path=base+h.kind+"/"+action+"/"+node;
+        const label={approve:"Approve",reject:"Reject",done:"Mark done"}[action];
+        return `<button class="secondary small" data-decision="${action}" data-path="${esc(path)}" ${!online||postingControl?"disabled":""}>${label}</button>`;
+      }).join("");
+      return link+(buttons?`<div class="decision-actions" role="group" aria-label="${esc(h.mission+"/"+h.id)}">${buttons}</div>`:"");
     }).join("");
   }
   const more=(list,label)=>list.length?`<details class="queue-more" data-queue="${esc(label)}"><summary>${esc(label)} (${list.length})</summary>${rows(list)}</details>`:"";

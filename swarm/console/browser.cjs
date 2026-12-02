@@ -234,7 +234,42 @@ async function retry(check) {
       const overflow=await page.locator(".table-wrap,.chart-wrap,.graph-scroll").evaluateAll(els=>els.filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className));
       assert.deepEqual(overflow,[],"Scrollable columns on "+route);
     }
+    // Exercise the proxy-to-console hop. Each decision unlocks the next item.
+    await socketRequest(socket,"PUT","/v1/missions/reviews",{actions:[
+      {id:"review/first",kind:"gate",prompt:"Review the draft"},
+      {id:"manual",kind:"human",prompt:"Record the result",depends_on:["review/first"]},
+      {id:"review/final",kind:"gate",prompt:"Review the result",depends_on:["manual"]}
+    ]});
+    const roles=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket,"-identity-header","X-Console-Identity"],
+      {env:{...process.env,SWARM_CONSOLE_ADMINS:"ops",SWARM_CONSOLE_CONTROL_STUB:""}});
+    const [roleAddress]=await once(roles.stdout,"data");
+    await page.goto(String(roleAddress).trim()+"/p/demo/");
+    await visible(page.getByText("read-only",{exact:true}));
+    await visible(page.getByText("Review the draft",{exact:true}).first());
+    assert.ok(await page.getByRole("button",{name:"Pause project"}).isDisabled());
+    assert.equal(await page.locator("[data-decision],[data-intent=step]").count(),0);
+
+    await page.setExtraHTTPHeaders({"X-Console-Identity":"ops"});
+    await page.reload();
+    await page.getByRole("button",{name:"Pause project"}).click();
+    await retry(async()=>(await pilot()).mode==="paused");
+    await page.getByRole("button",{name:"Step project"}).click();
+    await retry(async()=>(await pilot()).mode==="step");
+    await page.getByRole("button",{name:"Pause project"}).click();
+    await page.getByRole("button",{name:"Resume project"}).click();
+    await retry(async()=>(await pilot()).mode==="running");
+    for(const [label,id] of [["Approve","review/first"],["Mark done","manual"],["Reject","review/final"]]){
+      page.once("dialog",dialog=>dialog.accept("Checked "+id));
+      const group=page.getByRole("group",{name:"reviews/"+id,exact:true});
+      await group.getByRole("button",{name:label,exact:true}).click();
+      await retry(async()=>{
+        const {entries}=await socketRequest(socket,"GET","/v1/journal?mission=reviews");
+        return entries.some(e=>e.action===id&&e.result==="Checked "+id);
+      });
+    }
+    await fitPhone(page);
     assert.deepEqual(errors,[]);
+    console.log("Roles: read-only viewer, admin pause/resume/step, gate approval and rejection, human completion");
     console.log("Daemon: two simultaneous missions, unavailable then reconnected, same session IDs and PIDs, each proof attached correctly");
   } finally {
     await browser?.close();

@@ -25,10 +25,8 @@ func daemonClient(socket string) *http.Client {
 	return &http.Client{Timeout: 4 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-// insightRoutes registers the read-only views' JSON routes. Each is a GET
-// that reads the daemon's diagnostic API; a later role check wraps them
-// together with the feed.
-func insightRoutes(mux *http.ServeMux, cfg Config) {
+// insightRoutes registers the diagnostic and control routes for both scopes.
+func insightRoutes(mux *http.ServeMux, cfg Config, access accessPolicy) {
 	var client *http.Client
 	if cfg.DaemonSocket != "" {
 		client = daemonClient(cfg.DaemonSocket)
@@ -85,7 +83,7 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 	// Every view route exists unscoped (the default project) and scoped
 	// to a project: /console/v1/p/{project}/...
 	for _, base := range []string{"/console/v1", "/console/v1/p/{project}"} {
-		controlRoutes(mux, base, client, get)
+		controlRoutes(mux, base, client, get, access)
 		insightProjectRoutes(mux, cfg, base, client, proxy, fixed, sendJSON, get, func(project string) *doctorHistory {
 			historyMu.Lock()
 			defer historyMu.Unlock()

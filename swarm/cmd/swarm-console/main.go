@@ -1,4 +1,4 @@
-// Command swarm-console serves the read-only Swarm console.
+// Command swarm-console serves the Swarm console.
 //
 // With -data it also runs swarmd in-process on that state directory, so one
 // binary is enough for a test deploy. The default driver is the built-in
@@ -40,6 +40,8 @@ func main() {
 
 func run() error {
 	listen := flag.String("listen", "127.0.0.1:7341", "HTTP listen address; a loopback address also requires a loopback Host header")
+	identityHeader := flag.String("identity-header", "", "trusted proxy identity header (requires a loopback listener)")
+	admins := flag.String("admins", os.Getenv("SWARM_CONSOLE_ADMINS"), "comma-separated admin identities (defaults to SWARM_CONSOLE_ADMINS)")
 	data := flag.String("data", "", "state directory: run swarmd in-process there and show its missions")
 	socket := flag.String("daemon-socket", "", "show the missions of an external swarmd through its Unix socket")
 	roadmap := flag.String("roadmap", "", "optional roadmap metadata (JSON) for daemon mode")
@@ -88,10 +90,11 @@ func run() error {
 			roadmapJSON = demo.Roadmap()
 		}
 	}
-	host, _, err := net.SplitHostPort(*listen)
+	ln, loopback, err := listenConsole(*listen, *identityHeader)
 	if err != nil {
-		return fmt.Errorf("listen address: %w", err)
+		return err
 	}
+	defer ln.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -169,11 +172,7 @@ func run() error {
 		}
 	}
 
-	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: console.Loopback(host), Log: logs})
-	if err != nil {
-		return err
-	}
-	ln, err := net.Listen("tcp", *listen)
+	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: loopback, IdentityHeader: *identityHeader, Admins: *admins, Log: logs})
 	if err != nil {
 		return err
 	}
@@ -195,4 +194,25 @@ func run() error {
 		}
 	}
 	return err
+}
+
+func listenConsole(addr, identityHeader string) (net.Listener, bool, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, false, fmt.Errorf("listen address: %w", err)
+	}
+	loopback := console.Loopback(host)
+	requireLoopback := errors.New("-identity-header requires a loopback -listen address")
+	if identityHeader != "" && !loopback {
+		return nil, false, requireLoopback
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, false, err
+	}
+	if identityHeader != "" && !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		ln.Close()
+		return nil, false, requireLoopback
+	}
+	return ln, loopback, nil
 }
