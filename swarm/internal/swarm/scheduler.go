@@ -63,6 +63,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 		return err
 	}
 	var active, ready []scheduled
+	now := s.Store.now().UTC()
 	for _, m := range missions {
 		states := actionStates(m)
 		for _, a := range m.Actions {
@@ -82,21 +83,57 @@ func (s *Scheduler) step(ctx context.Context) error {
 					if err != nil {
 						return err
 					}
-				} else if canRun && a.Kind == "gnosh" {
+				} else if canRun && a.Kind == "gnosh" && (a.NextAt == nil || !now.Before(*a.NextAt)) {
 					ready = append(ready, item)
 				}
 			}
 		}
 	}
+	// An attempt past its policy's timeout ends here; its engine session is
+	// abandoned, and a late receipt cannot land because the run key moves on.
+	live := active[:0]
+	for _, item := range active {
+		p := item.action.Retry.Effective()
+		if p.TimeoutSeconds > 0 && item.action.StartedAt != nil && now.Sub(*item.action.StartedAt).Seconds() > p.TimeoutSeconds {
+			s.logf("warn", item.mission, item.action.ID, item.action.SessionID, "attempt %d timed out after %gs", item.action.Attempt, p.TimeoutSeconds)
+			if _, err := s.Store.change(item.mission, item.action.ID, func(next *Action, m Mission) (bool, error) {
+				if next.RunKey != item.action.RunKey || (next.Status != Starting && next.Status != Running) {
+					return false, nil
+				}
+				endAttempt(next, m, now, OutcomeTimedOut, fmt.Sprintf("attempt %d timed out after %gs", next.Attempt, p.TimeoutSeconds), nil, nil)
+				return true, nil
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		live = append(live, item)
+	}
+	active = live
 	sort.SliceStable(ready, func(i, j int) bool { return ready[i].action.Priority > ready[j].action.Priority })
+	busy := map[string]bool{}
+	for _, item := range active {
+		busy[item.action.Worker] = true
+	}
 	for _, item := range ready {
 		if len(active) >= s.Workers {
 			break
 		}
+		worker := ""
+		for n := 1; worker == ""; n++ {
+			if w := fmt.Sprintf("w%d", n); !busy[w] {
+				worker = w
+			}
+		}
+		busy[worker] = true
 		_, err := s.Store.change(item.mission, item.action.ID, func(a *Action, m Mission) (bool, error) {
 			a.RunKey = newRunKey()
 			a.Started = m.Revision
 			a.Status = Starting
+			a.Attempt++
+			a.Worker = worker
+			a.StartedAt = &now
+			a.SessionID, a.Error, a.Outcome, a.NextAt, a.ExitCode, a.Output, a.Proof = "", "", "", nil, nil, nil, nil
 			item.action = *a
 			return true, nil
 		})
@@ -171,16 +208,36 @@ func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 			return false, nil
 		}
 		next.SessionID = report.ID
-		next.Status = report.Status
-		next.Error = report.Error
 		switch report.Status {
 		case Succeeded:
+			next.Status, next.Error = Succeeded, ""
 			next.Proof = proof(report.Text)
 			next.Ended = m.Revision
+			next.Outcome, next.ExitCode, next.Output = OutcomeSucceeded, report.ExitCode, bounded(report.Output, report.Text)
 		case Failed:
-			next.Ended = m.Revision
+			outcome := OutcomeFailed
+			if report.Outcome == OutcomeCancelled || report.Outcome == OutcomeTimedOut {
+				outcome = report.Outcome
+			}
+			endAttempt(next, m, s.Store.now().UTC(), outcome, report.Error, report.ExitCode, report.Output)
+		default:
+			next.Status, next.Error = report.Status, report.Error
 		}
 		return true, nil
 	})
 	return err
+}
+
+// endAttempt closes a failed, cancelled or timed-out attempt: back to
+// pending with a backoff while the policy allows another attempt (a
+// cancelled one is never retried), failed otherwise.
+func endAttempt(a *Action, m Mission, now time.Time, outcome, message string, exit *int, out *Output) {
+	p := a.Retry.Effective()
+	a.Outcome, a.Error, a.ExitCode, a.Output, a.Ended = outcome, message, exit, bounded(out, ""), m.Revision
+	if outcome != OutcomeCancelled && a.Attempt < p.MaxAttempts {
+		next := now.Add(p.Delay(a.Attempt))
+		a.Status, a.NextAt = Pending, &next
+		return
+	}
+	a.Status, a.NextAt = Failed, nil
 }

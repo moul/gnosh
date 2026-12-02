@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
@@ -82,6 +84,15 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 	mux.HandleFunc("GET /console/v1/metrics", proxy(fixed("/v1/metrics")))
 	mux.HandleFunc("GET /console/v1/mem", proxy(fixed("/v1/mem")))
 	mux.HandleFunc("GET /console/v1/mem/{id}", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) }))
+	mux.HandleFunc("GET /console/v1/mem/{id}/stack", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) + "/stack" }, "session", "rev"))
+	mux.HandleFunc("GET /console/v1/attempts", proxy(fixed("/v1/attempts"), "mission", "action", "session", "worker", "limit"))
+	mux.HandleFunc("GET /console/v1/exec/{id}/{action...}", proxy(func(r *http.Request) string {
+		parts := strings.Split(r.PathValue("action"), "/")
+		for i, p := range parts {
+			parts[i] = url.PathEscape(p)
+		}
+		return "/v1/exec/" + url.PathEscape(r.PathValue("id")) + "/" + strings.Join(parts, "/")
+	}))
 	logs := proxy(fixed("/v1/logs"), "after", "limit", "level", "mission", "session", "source", "q")
 	mux.HandleFunc("GET /console/v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		if client != nil {
@@ -104,9 +115,59 @@ func insightRoutes(mux *http.ServeMux, cfg Config) {
 		entries, last := cfg.Log.Query(logring.Filter{After: after, Level: q.Get("level"), Mission: q.Get("mission"), Session: q.Get("session"), Source: q.Get("source"), Text: q.Get("q"), Limit: int(limit)})
 		sendJSON(w, 200, map[string]any{"last": last, "capacity": cfg.Log.Cap(), "entries": entries})
 	})
+	history := &doctorHistory{limit: 360}
 	mux.HandleFunc("GET /console/v1/doctor", func(w http.ResponseWriter, r *http.Request) {
-		sendJSON(w, 200, doctor(r.Context(), client != nil, get))
+		d := doctor(r.Context(), client != nil, get)
+		for i := range d.Checks {
+			if d.Checks[i].Area == "" {
+				d.Checks[i].Area = swarm.CheckArea(d.Checks[i].ID)
+			}
+		}
+		history.add(d)
+		sendJSON(w, 200, d)
 	})
+	mux.HandleFunc("GET /console/v1/doctor/history", func(w http.ResponseWriter, r *http.Request) {
+		sendJSON(w, 200, map[string]any{"limit": history.limit, "runs": history.list()})
+	})
+}
+
+// doctorRun is one doctor result, kept for the per-check status history.
+type doctorRun struct {
+	At     time.Time         `json:"at"`
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks"`
+}
+
+// doctorHistory is a bounded ring of doctor runs, newest last. A run less
+// than a second after the previous one replaces it, so polling from
+// several tabs does not flood the ring.
+type doctorHistory struct {
+	mu    sync.Mutex
+	limit int
+	runs  []doctorRun
+}
+
+func (h *doctorHistory) add(d swarm.Doctor) {
+	run := doctorRun{At: d.Now, Status: d.Status, Checks: make(map[string]string, len(d.Checks))}
+	for _, c := range d.Checks {
+		run.Checks[c.ID] = c.Status
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := len(h.runs); n > 0 && run.At.Sub(h.runs[n-1].At) < time.Second {
+		h.runs[n-1] = run
+		return
+	}
+	h.runs = append(h.runs, run)
+	if len(h.runs) > h.limit {
+		h.runs = append([]doctorRun(nil), h.runs[len(h.runs)-h.limit:]...)
+	}
+}
+
+func (h *doctorHistory) list() []doctorRun {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]doctorRun{}, h.runs...)
 }
 
 type getter func(context.Context, string, url.Values) ([]byte, int, error)

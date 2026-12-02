@@ -19,7 +19,19 @@ const paths={
   mem:'<path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/>', graph:'<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11 16.7 6M7.3 13l9.4 5"/>',
   history:'<path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 8v4l3 2"/>', log:'<path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>',
   metrics:'<path d="M4 20V10m5 10V4m5 16v-7m5 7V8"/>', doctor:'<path d="M12 21s-8-4.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 6.5-8 11-8 11zM9 11h6M12 8v6"/>',
-  flag:'<path d="M5 21V4m1 1c5-4 7 4 14 0v9c-7 4-9-4-14 0"/>', minus:'<path d="M5 12h14"/>', plus:'<path d="M5 12h14M12 5v14"/>'
+  flag:'<path d="M5 21V4m1 1c5-4 7 4 14 0v9c-7 4-9-4-14 0"/>', minus:'<path d="M5 12h14"/>', plus:'<path d="M5 12h14M12 5v14"/>',
+  worker:'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/>',
+  session:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8.5h18M7 13l2.5 2L7 17m5 0h4"/>',
+  todo:'<rect x="3" y="4" width="6" height="6" rx="1"/><path d="m4.6 7 1.2 1.2L8 5.8M12 7h9M12 17h9"/><rect x="3" y="14" width="6" height="6" rx="1"/>',
+  keyboard:'<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon:'<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  overview:'<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/>', play:'<path d="M7 4v16l13-8z"/>', pause:'<path d="M8 4v16M16 4v16"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', chevron:'<path d="m9 6 6 6-6 6"/>',
+  link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  diff:'<path d="M6 3v12M3 6h6M15 18h6M18 3v18"/>'
 };
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const icon=(key,size=18)=>`<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[key] || paths.open}</svg>`;
@@ -42,18 +54,48 @@ function panelHead(iconName,title,extra="") {
 function hero(title,description,aside="") {
   return `<div class="hero"><div><h1>${esc(title)}</h1>${description?`<p>${esc(description)}</p>`:""}</div>${aside}</div>`;
 }
+// Cross-links shared by every view. A todo page is #/todo/<mission>/<action id...>;
+// the action id may hold '/', so it is split into route parts and rejoined.
+const todoHref=(mission,action)=>hash("todo",mission,...String(action??"").split("/"));
+const todoLink=(mission,action,label,cls="mono-link")=>action?`<a href="${esc(todoHref(mission,action))}" class="${cls}" title="Execution detail of ${esc(action)}">${label??`<code>${esc(action)}</code>`}</a>`:"";
+const sessionLinkTo=(id,label,cls="mono-link")=>id?routeLink(["session",id],label??`<code>${esc(String(id).slice(0,16))}</code>`,cls,`title="Session ${esc(id)}"`):"";
+const workerLinkTo=(w,label,cls="mono-link")=>w?routeLink(["worker",w],label??`<code>${esc(w)}</code>`,cls,`title="Worker ${esc(w)}"`):"";
+// fmtSeconds prints a duration: "850 ms", "2 s", "4.5 s", "3 m 20 s", "1 h 5 m".
+function fmtSeconds(s){
+  if(!(s>=0))return "n/a";
+  if(s<1)return Math.round(s*1000)+" ms";
+  if(s<60)return (s<10?Math.round(s*10)/10:Math.round(s))+" s";
+  const m=Math.floor(s/60);
+  if(m<60)return `${m} m ${Math.floor(s%60)} s`;
+  return `${Math.floor(m/60)} h ${m%60} m`;
+}
+function agoText(at){
+  const d=(Date.now()-Date.parse(at))/1000;
+  if(!Number.isFinite(d))return "n/a";
+  return d<0?"in "+fmtSeconds(-d):d<1?"just now":fmtSeconds(d)+" ago";
+}
+// copyButton copies the text of the element whose id is target (see client.js).
+const copyButton=(target,label="Copy")=>`<button type="button" class="copy-btn" data-copy="${esc(target)}" title="Copy to the clipboard">${icon("copy",13)}<span>${esc(label)}</span></button>`;
+const copyLinkButton=href=>`<button type="button" class="copy-btn icon-only" data-copy-href="${esc(href)}" title="Copy the permalink" aria-label="Copy the permalink">${icon("link",13)}</button>`;
+const domId=value=>String(value).replace(/[^A-Za-z0-9_-]/g,"_");
 function sessionRows(pairs) {
   if(!pairs.length) return empty("No session in this view.");
-  return `<div class="table-wrap"><table class="session-table"><thead><tr><th>Session</th><th>Mission</th><th>Mem frame</th><th>Run</th><th>State</th></tr></thead><tbody>${pairs.map(({m,run})=>
-    `<tr><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n/a")}</code></td><td>${routeLink(missionRoute(m,"run",run.frame,run.id),metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="session-table"><thead><tr><th>Session</th><th>Mission</th><th>Mem frame</th><th>Run</th><th>State</th><th>Detail</th></tr></thead><tbody>${pairs.map(({m,run})=>
+    `<tr class="kb-row"><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n/a")}</code></td><td>${routeLink(missionRoute(m,"run",run.frame,run.id),metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td><td class="link-cell">${todoLink(m.id,run.frame,icon("todo",14)+"Execution","text-link")}${run.session?sessionLinkTo(run.session,icon("session",14)+"Session","text-link"):""}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function readRoute() {
   let parts=[];
   try{parts=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean).map(decodeURIComponent)}catch{}
   return parts;
 }
+// The entity pages light up the nav entry they belong to.
+const navAlias={todo:"mission",attempts:"mission",worker:"fleet",session:"fleet"};
+function navHref(route){
+  if(Array.isArray(route))return hash(...route);
+  return String(route).startsWith("#")?String(route):hash(route);
+}
 function renderNav(section) {
-  const targets=[
+  const base=[
     ["roadmap","Roadmap",["roadmap"]],
     ["mission","Missions",["mission",model.missions.has(lastMission)?lastMission:[...model.missions.keys()][0]]],
     ["fleet","Fleet",["fleet"]],
@@ -63,6 +105,10 @@ function renderNav(section) {
     ["log","Log",["log"]],
     ["metrics","Metrics",["metrics"]],
     ["doctor","Doctor",["doctor"]]
-  ];
-  document.getElementById("nav").innerHTML=targets.map(([key,label,route])=>routeLink(route,icon(key)+esc(label)+(key==="fleet"&&activeRuns().length?`<span class="nav-count">${activeRuns().length}</span>`:""),"nav-link"+(section===key?" selected":""),section===key?'aria-current="page"':"")).join("");
+  ].map(([key,label,route])=>[key,label,route,key]);
+  // navExtra entries are [key,label,route,iconKey]; "overview" goes first.
+  const extra=navExtra.filter(e=>Array.isArray(e)&&e[0]&&!base.some(b=>b[0]===e[0])).map(([key,label,route,ic])=>[key,label,route??[key],ic||key]);
+  const targets=[...extra.filter(e=>e[0]==="overview"),...base,...extra.filter(e=>e[0]!=="overview")];
+  const current=navAlias[section]||section,runs=activeRuns().length;
+  document.getElementById("nav").innerHTML=targets.map(([key,label,route,ic])=>`<a href="${esc(navHref(route))}" class="nav-link${current===key?" selected":""}" ${current===key?'aria-current="page"':""}>${icon(ic)}<span>${esc(label)}</span>${key==="fleet"&&runs?`<span class="nav-count">${runs}</span>`:""}</a>`).join("");
 }

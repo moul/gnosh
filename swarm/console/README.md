@@ -35,6 +35,21 @@ The console reads `GET /v1/missions` through the daemon's Unix socket and serves
 
 The daemon API currently exposes Swarm action snapshots. The synthetic scenario demonstrates mem observations, chronological logs and the reasons for additions and drops. For live missions those fields await an API from the daemon. The console renders the stored prompt, which is the prompt field published by Swarm.
 
+## Read-only views and their routes
+
+Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION/ACTION`, `#/worker/w1`, `#/session/ID`, `#/mem/MISSION/SESSION`, `#/history/MISSION/REV`, `#/log`, `#/doctor`, `#/graph/MISSION`, `#/metrics`). Each view reads a GET route under `/console/v1/`, which proxies the daemon's diagnostic route of the same name:
+
+| Console route | Daemon route | What it returns |
+|---|---|---|
+| `history?mission=&after=&limit=`, `history/state?rev=` | `/v1/journal`, `/v1/journal/state` | the journal, and its replay at a revision |
+| `attempts?mission=&action=&session=&worker=&limit=` | `/v1/attempts` | every attempt replayed from the journal: start, end, duration, worker, session, outcome (`running`, `succeeded`, `failed`, `cancelled`, `timed_out`), error, exit code, bounded output, and whether a retry followed and when |
+| `exec/MISSION/ACTION` | `/v1/exec/...` | one todo's execution detail: the action, the retry policy that applies, its attempts, the attempts left and the next retry time |
+| `mem`, `mem/MISSION`, `mem/MISSION/stack?session=&rev=` | `/v1/mem...` | the mission's mem tree, and a session's stack of mem frames at a revision with its push and pop events |
+| `logs`, `metrics`, `doctor` | `/v1/logs`, `/v1/metrics`, `/v1/doctor` | the log ring, the time series, and the checks grouped by `area` |
+| `doctor/history` | (console) | the last 360 doctor runs, one status per check |
+
+**Retry policy.** An action may carry `retry: {max_attempts, backoff_seconds, backoff_factor, timeout_seconds}`. If the field is omitted, the action gets one attempt with no timeout, as before. A failed or timed-out attempt goes back to pending until `now + backoff_seconds * backoff_factor^(n-1)`, and a cancelled one is never retried. **Execution output.** A driver's terminal report may add `output: {text, tool_calls, stdout, stderr}`, `exit_code` and `outcome: "cancelled"`. The store keeps the output bounded (16 KiB per stream, 50 tool calls) in the journal, so attempts survive a restart and scrub with the history.
+
 ## Browser verification
 
 Needs Node 20 and Playwright with its Chromium installed. Set `PLAYWRIGHT_MODULE` to an existing Playwright module if needed. From `swarm/` run `make browser-check`, which builds `swarm-console`, `swarmd` and `swarmsim` into `console/.work/`, exports the demo and runs `node browser.cjs`.

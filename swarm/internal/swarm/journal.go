@@ -39,6 +39,13 @@ type JournalEntry struct {
 	Error      string    `json:"error,omitempty"`
 	Result     string    `json:"result,omitempty"`
 	Actions    []string  `json:"actions,omitempty"` // on creation: every action, pending
+	// Execution, on action entries; absent in journals written before.
+	Attempt  int        `json:"attempt,omitempty"`
+	Worker   string     `json:"worker,omitempty"`
+	Outcome  string     `json:"outcome,omitempty"` // when an attempt ends
+	ExitCode *int       `json:"exit_code,omitempty"`
+	Output   *Output    `json:"output,omitempty"` // bounded, when an attempt ends
+	NextAt   *time.Time `json:"next_attempt_at,omitempty"`
 }
 
 const journalName = "journal.jsonl"
@@ -123,6 +130,11 @@ func diff(old *Mission, next Mission) []JournalEntry {
 		}
 		if a.Proof != nil && a.Status == Succeeded {
 			e.Result = a.Proof.Text
+		}
+		e.Attempt, e.Worker = a.Attempt, a.Worker
+		if e.Kind == JournalStatus && ok && (prev.Status == Starting || prev.Status == Running) && a.Status != Running {
+			// The attempt ended: keep what it produced.
+			e.Outcome, e.ExitCode, e.Output, e.NextAt = a.Outcome, a.ExitCode, a.Output, a.NextAt
 		}
 		out = append(out, e)
 	}

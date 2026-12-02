@@ -10,7 +10,9 @@ function actionDetails(m,frame) {
     ${frame.depends?.length?`<div class="field-label">Prerequisite actions</div><div>${frame.depends.map(k=>routeLink(missionRoute(m,"mem",k),esc(m.frames.get(k)?.title||k),"dep-link")).join(" ")}</div>`:""}
     ${changes.map(e=>`<div class="trace-note"><strong>${e.kind==="plan.add"?"Why this action was added":"Why this action was dropped"}</strong><p>${esc(e.reason)}</p>${causeLink(m,e)}</div>`).join("")}
     ${observations.map(e=>routeLink(missionRoute(m,"obs",frame.id,e.id),icon("eye",15)+`<span>${esc(e.title)}</span>`,"detail-link")).join("")}
-    ${results.map(e=>routeLink(missionRoute(m,"results",frame.id,e.id),icon("evidence",15)+`<span>${esc(e.title)}</span>`,"detail-link")).join("")}`;
+    ${results.map(e=>routeLink(missionRoute(m,"results",frame.id,e.id),icon("evidence",15)+`<span>${esc(e.title)}</span>`,"detail-link")).join("")}
+    ${todoLink(m.id,frame.id,icon("todo",15)+"<span>Execution detail: attempts, retries and output</span>","detail-link")}
+    ${holds.filter(r=>r.session).map(r=>sessionLinkTo(r.session,icon("session",15)+`<span>Session ${esc(r.session.slice(0,16))}</span>`,"detail-link")).join("")}`;
 }
 function causeLink(m,e){
   if(!e.cause)return "";
@@ -60,7 +62,7 @@ function missionView(parts){
   const selected=m.frames.get(parts[3])||m.frames.get(entries(m.runs).find(r=>r.state==="active")?.frame)||entries(m.frames)[0];
   const options=entries(model.missions).map(x=>`<option value="${esc(x.id)}" ${x===m?"selected":""}>${esc(x.id)} · ${esc(x.title)}</option>`).join("");
   const goals=entries(model.objectives).filter(o=>(o.missions||[]).includes(m.id));
-  const crumbs=`<div class="mission-context">${metaId(m.id)}${goals.map(o=>routeLink(["roadmap",o.id],icon("goal",14)+esc(o.title),"cause-link")).join("")}${stateChip(missionState(m))}</div>`;
+  const crumbs=`<div class="mission-context">${metaId(m.id)}${goals.map(o=>routeLink(["roadmap",o.id],icon("goal",14)+esc(o.title),"cause-link")).join("")}${stateChip(missionState(m))}<span class="ctx-links">${routeLink(["attempts",m.id],icon("list",14)+"Attempts","text-link")}${routeLink(["graph",m.id],icon("graph",14)+"Graph","text-link")}${routeLink(["mem",m.id],icon("mem",14)+"Mem","text-link")}${routeLink(["history",m.id],icon("history",14)+"History","text-link")}</span></div>`;
   const tabs=`<nav class="tabs" aria-label="Mission sections">${Object.entries(sectionNames).map(([k,label])=>routeLink(missionRoute(m,k,selected?.id),esc(label)+(k==="obs"?`<span>${m.observations.size}</span>`:k==="results"?`<span>${m.results.size}</span>`:""),k===tab?"current":"",k===tab?'aria-current="page"':"")).join("")}</nav>`;
   let body;
   if(tab==="run")body=runView(m,selected,parts[4]);

@@ -362,10 +362,26 @@ const (
 // Check is one doctor line. A line that is not green names its fix.
 type Check struct {
 	ID     string `json:"id"`
+	Area   string `json:"area,omitempty"` // service, security, storage, driver or scheduler
 	Title  string `json:"title"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
 	Fix    string `json:"fix,omitempty"`
+}
+
+// CheckArea groups a check id for the console.
+func CheckArea(id string) string {
+	switch id {
+	case "daemon", "console", "skew":
+		return "service"
+	case "data-dir", "socket":
+		return "security"
+	case "store", "replay", "clock":
+		return "storage"
+	case "driver", "driver-errors", "retries":
+		return "driver"
+	}
+	return "scheduler"
 }
 
 // Doctor is the GET /v1/doctor reply.
@@ -422,7 +438,7 @@ func (s *Store) Doctor(in *Insight) Doctor {
 		if status == Green {
 			fix = ""
 		}
-		checks = append(checks, Check{id, title, status, detail, fix})
+		checks = append(checks, Check{ID: id, Area: CheckArea(id), Title: title, Status: status, Detail: detail, Fix: fix})
 	}
 	up := "serving the v1 API"
 	if !in.Started.IsZero() {
@@ -492,7 +508,7 @@ func (s *Store) Doctor(in *Insight) Doctor {
 		}
 	}
 	s.mu.Unlock()
-	var stuck, erring []string
+	var stuck, erring, backoff, exhausted []string
 	stuckStatus := Green
 	active, ready := 0, 0
 	keys := map[string]map[string]bool{}
@@ -524,7 +540,15 @@ func (s *Store) Doctor(in *Insight) Doctor {
 				}
 			case Pending:
 				if ok, _ := prerequisites(a, states); ok && a.Kind == "gnosh" {
-					ready++
+					if a.NextAt != nil && now.Before(*a.NextAt) {
+						backoff = append(backoff, fmt.Sprintf("%s/%s attempt %d of %d in %s", m.ID, a.ID, a.Attempt+1, a.Retry.Effective().MaxAttempts, round(a.NextAt.Sub(now))))
+					} else {
+						ready++
+					}
+				}
+			case Failed:
+				if a.Attempt > 1 {
+					exhausted = append(exhausted, fmt.Sprintf("%s/%s failed after %d attempts: %s", m.ID, a.ID, a.Attempt, a.Error))
 				}
 			}
 		}
@@ -538,6 +562,15 @@ func (s *Store) Doctor(in *Insight) Doctor {
 		add("driver-errors", "Active sessions answer", Amber, strings.Join(erring, "; "), "read the driver lines in the Log view; the scheduler retries each poll")
 	} else {
 		add("driver-errors", "Active sessions answer", Green, "no driver error on an active session", "")
+	}
+
+	switch {
+	case len(exhausted) > 0:
+		add("retries", "Retries recover", Amber, strings.Join(exhausted, "; "), "open the todo's execution detail, read each attempt's output, fix the cause, then resubmit the mission under a new id")
+	case len(backoff) > 0:
+		add("retries", "Retries recover", Green, fmt.Sprintf("%d waiting out a backoff: %s", len(backoff), strings.Join(backoff, "; ")), "")
+	default:
+		add("retries", "Retries recover", Green, "no todo exhausted its retry policy", "")
 	}
 
 	// Orphans: a run directory no action names. Idle: a session that ended

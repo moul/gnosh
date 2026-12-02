@@ -58,6 +58,10 @@ func TestInsightRoutesThroughDaemon(t *testing.T) {
 		"/console/v1/history/state?rev=1": {"rev", "missions"},
 		"/console/v1/logs?limit=3":        {"last", "capacity", "entries"},
 		"/console/v1/doctor":              {"status", "checks"},
+		"/console/v1/doctor/history":      {"limit", "runs"},
+		"/console/v1/attempts?mission=m1": {"head", "now", "attempts"},
+		"/console/v1/exec/m1/a/b":         {"mission", "action", "policy", "attempts", "attempts_left"},
+		"/console/v1/mem/m1/stack?rev=1":  {"mission", "rev", "head", "sessions", "frames", "events"},
 		"/console/v1/metrics":             {"samples", "latency", "workers"},
 		"/console/v1/mem/m1":              {"mission", "todos", "sessions", "facts", "rules"},
 	} {
@@ -100,6 +104,31 @@ func TestInsightRoutesThroughDaemon(t *testing.T) {
 	}
 	if code, _ := route(t, h, "/console/v1/mem/nope"); code != 404 {
 		t.Errorf("missing mission: %d", code)
+	}
+	if code, _ := route(t, h, "/console/v1/exec/m1/nope"); code != 404 {
+		t.Errorf("missing todo: %d", code)
+	}
+	// Every check names its area, and each doctor run lands in the history.
+	for _, c := range checks {
+		if c.Area == "" {
+			t.Errorf("check %s has no area", c.ID)
+		}
+	}
+	_, body = route(t, h, "/console/v1/doctor/history")
+	var runs []struct {
+		Status string
+		Checks map[string]string
+	}
+	json.Unmarshal(body["runs"], &runs)
+	if len(runs) == 0 || runs[len(runs)-1].Checks["console"] != swarm.Green {
+		t.Fatalf("doctor history: %+v", runs)
+	}
+	// The policy of a todo with none is one attempt.
+	_, body = route(t, h, "/console/v1/exec/m1/a")
+	var policy swarm.RetryPolicy
+	json.Unmarshal(body["policy"], &policy)
+	if policy.MaxAttempts != 1 || string(body["attempts_left"]) != "1" {
+		t.Fatalf("exec policy: %+v left %s", policy, body["attempts_left"])
 	}
 }
 

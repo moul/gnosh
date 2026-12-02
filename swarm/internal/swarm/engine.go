@@ -28,6 +28,11 @@ type Report struct {
 	Status string `json:"status"`
 	Text   string `json:"text,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Optional, on a terminal report: what the session produced, its exit
+	// code, and "cancelled" when it was stopped rather than failed.
+	Output   *Output `json:"output,omitempty"`
+	ExitCode *int    `json:"exit_code,omitempty"`
+	Outcome  string  `json:"outcome,omitempty"`
 }
 
 type Engine interface {

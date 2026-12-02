@@ -224,7 +224,7 @@ func (s *Store) put(m Mission) (Mission, error) {
 
 func sameDefinition(a, b Definition) bool {
 	return slices.Equal(a.Goals, b.Goals) && slices.EqualFunc(a.Actions, b.Actions, func(x, y ActionSpec) bool {
-		return x.ID == y.ID && x.Kind == y.Kind && x.Prompt == y.Prompt && x.Priority == y.Priority && slices.Equal(x.DependsOn, y.DependsOn)
+		return x.ID == y.ID && x.Kind == y.Kind && x.Prompt == y.Prompt && x.Priority == y.Priority && slices.Equal(x.DependsOn, y.DependsOn) && samePolicy(x.Retry, y.Retry)
 	})
 }
 

@@ -76,6 +76,29 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 		}
 		write(w, 200, views)
 	})
+	mux.HandleFunc("GET /v1/attempts", func(w http.ResponseWriter, r *http.Request) {
+		limit, ok := uintParam(r, "limit")
+		if !ok || limit > 100000 {
+			bad(w, "limit")
+			return
+		}
+		q := r.URL.Query()
+		attempts, head := s.Attempts(AttemptFilter{Mission: q.Get("mission"), Action: q.Get("action"), Session: q.Get("session"), Worker: q.Get("worker"), Limit: int(limit)})
+		write(w, 200, map[string]any{"head": head, "now": s.now().UTC(), "attempts": attempts})
+	})
+	mux.HandleFunc("GET /v1/exec/{id}/{action...}", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Exec(r.PathValue("id"), r.PathValue("action"))
+		reply(w, 200, v, err)
+	})
+	mux.HandleFunc("GET /v1/mem/{id}/stack", func(w http.ResponseWriter, r *http.Request) {
+		rev, ok := uintParam(r, "rev")
+		if !ok {
+			bad(w, "rev")
+			return
+		}
+		v, err := s.MemStack(r.PathValue("id"), r.URL.Query().Get("session"), rev)
+		reply(w, 200, v, err)
+	})
 	mux.HandleFunc("GET /v1/mem/{id}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Mem(r.PathValue("id"))
 		reply(w, 200, v, err)

@@ -10,6 +10,7 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/sdk/agentapi"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -39,6 +40,8 @@ type ActionSpec struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 	Prompt    string   `json:"prompt,omitempty"`
 	Priority  int      `json:"priority,omitempty"`
+	// Retry is optional; nil is one attempt with no timeout.
+	Retry *RetryPolicy `json:"retry,omitempty"`
 }
 
 type Action struct {
@@ -50,6 +53,14 @@ type Action struct {
 	Ended     uint64 `json:"end_revision,omitempty"`
 	Proof     *Proof `json:"proof,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// Execution of the current or last attempt; all zero before the first.
+	Attempt   int        `json:"attempt,omitempty"`         // 1-based number of the current or last attempt
+	Worker    string     `json:"worker,omitempty"`          // the scheduler slot, w1..wN
+	StartedAt *time.Time `json:"started_at,omitempty"`      // when the current or last attempt started
+	NextAt    *time.Time `json:"next_attempt_at,omitempty"` // pending a retry: not before this time
+	Outcome   string     `json:"outcome,omitempty"`         // of the last finished attempt
+	ExitCode  *int       `json:"exit_code,omitempty"`
+	Output    *Output    `json:"output,omitempty"` // bounded
 }
 
 type Proof struct {
@@ -90,6 +101,9 @@ func (d Definition) validate() error {
 			return invalid("invalid or duplicate action id %q", a.ID)
 		}
 		known[a.ID] = true
+		if err := a.Retry.validate(); err != nil {
+			return err
+		}
 		switch a.Kind {
 		case "input":
 			if a.Prompt != "" {
