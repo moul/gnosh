@@ -57,7 +57,8 @@ function workIndex(){
     for(const f of m.frames.values()){
       const type=({gate:"Gate",human:"Human action"})[f.action_kind]||"Todo";
       const owner=type!=="Todo"||f.action_kind==="input"||humanFrames.has(f.id)?"Operator":f.worker;
-      add(type,frameHref(m.id,f.id),f.id,f.title,f.state,{m,f,owner,why:f.why||f.reason||f.prompt,caused_by:f.caused_by});
+      const title=type==="Gate"?gateTitle(f.prompt,f.id,m,m.id):f.title;
+      add(type,frameHref(m.id,f.id),f.id,title,f.state,{m,f,owner,why:f.why||f.reason||f.prompt,caused_by:f.caused_by});
     }
     const records=byMission.get(m.id)||[],known=new Set(records.map(a=>a.run_key));
     const ends=new Map(m.events.filter(e=>e.kind==="run.ended").map(e=>[e.id,e]));
@@ -131,6 +132,7 @@ function workIndex(){
   for(const g of goals){
     edge(roadmap.href,g.href,"contains");
     for(const id of members.get(g.href))edge(g.href,missionHref(id),"contains");
+    g.missionCount=(outgoing.get(g.href)||[]).filter(e=>e.kind==="contains").length;
     if(!roadmapGoals.includes(g))continue;
     for(const id of g.raw.requires||[]){
       edge(roadmapHref(id),g.href,"depends");

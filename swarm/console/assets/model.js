@@ -58,7 +58,7 @@ function applyEvent(model, event) {
       case "result": mission.results.set(id, event); break;
       case "decision":
         if(["gate","human"].includes(mission.frames.get(event.frame)?.action_kind)){
-          mission.decisions.set(id,{...event,title:gateTitle(event.detail,id,mission,mission.id)});
+          mission.decisions.set(id,{...event,title:gateTitle(event.detail,event.frame,mission,mission.id)});
         }else mission.decisions.set(id,event);
         break;
       case "decision.resolved": mission.decisions.delete(id); break;
@@ -88,19 +88,16 @@ function applyBatch(current, batch) {
 
 function missionState(m) {
   if (!m) return "unknown";
-  // Slash-separated daemon IDs form a display tree. A finished parent
-  // action can still have pending descendants, so use the mission status.
+  // Include nested todos. The recorded mission state can predate their updates.
   const frames = [...m.frames.values()];
-  if (m.state === "done" && frames.some(f => f.state === "failed")) return "failed";
-  if (m.state) return m.state === "open" && m.decisions.size ? "waiting" : m.state;
-  if ([...m.runs.values()].some(r => r.state === "active")) return "active";
-  if (m.decisions.size) return "waiting";
-  if (frames.some(f => f.state === "failed")) return "failed";
   if (frames.length && frames.every(f => f.state === "done" || f.state === "dropped")) {
     return frames.every(f => f.state === "dropped") ? "dropped" : "done";
   }
-  for (const state of ["blocked", "waiting", "active", "open"]) if (frames.some(f => f.state === state)) return state;
-  return "unknown";
+  if (frames.some(f => f.state === "active") || [...m.runs.values()].some(r => r.state === "active")) return "active";
+  if (frames.some(f => f.state === "failed")) return "failed";
+  if (m.decisions.size) return "waiting";
+  for (const state of ["blocked", "waiting", "open"]) if (frames.some(f => f.state === state)) return state;
+  return m.state || "unknown";
 }
 
 function objectiveState(o) {

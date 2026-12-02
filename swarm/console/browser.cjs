@@ -32,6 +32,48 @@ async function retry(check) {
   throw Error("Timed out waiting for a test process or session");
 }
 
+async function checkGroupedProgramme(page,demo){
+  await page.goto(demo+"#/graph");
+  await page.evaluate(()=>{
+    const ids=Array.from({length:39},(_,i)=>"mission-"+i);
+    const events=[
+      {kind:"roadmap",id:"plan",title:"Release plan"},
+      {kind:"objective",id:"first",title:"First goal",missions:ids.slice(0,20)},
+      {kind:"objective",id:"second",title:"Second goal",missions:ids.slice(19,-1)},
+      ...ids.map(id=>({kind:"mission",id,title:id,state:"open"})),
+      {kind:"frame",mission:ids[0],id:"build",state:"done"},
+      {kind:"frame",mission:ids[0],id:"build/test",parent:"build",state:"active"},
+      {kind:"frame",mission:ids[0],id:"review",action_kind:"gate",title:"Check the artifact",prompt:" ",state:"open"},
+      {kind:"frame",mission:ids[0],id:"signoff",action_kind:"gate",title:"Sign off",prompt:"Approve release?",state:"open"}
+    ];
+    model=applyBatch(model,{protocol,stream:"grouped",source:"offline",reset:true,cursor:events.length,
+      events:events.map((e,i)=>({...e,seq:i+1}))});
+    render();
+  });
+  const nodes=page.locator("#map-world .map-node"),missions=page.locator('#map-world [data-kind="Mission"]');
+  const first=page.locator('#map-world a[href$="/first"]');
+  assert.equal(await nodes.count(),3);
+  assert.deepEqual(await nodes.locator(".mission-count").allTextContents(),["20 missions","19 missions"]);
+  const box=await first.boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.wheel(0,-120);
+  await page.mouse.wheel(0,-120);
+  await page.waitForURL(/\/first$/);
+  const member=page.locator('#map-world a[href="#/graph/mission-0"]');
+  await member.waitFor();
+  assert.equal(await missions.count(),20);
+  assert.match(await member.getAttribute("aria-label"),/Running/);
+  await member.click();
+  await page.getByRole("heading",{name:"mission-0",exact:true}).waitFor();
+  assert.deepEqual(await page.locator('#map-world [data-kind="Gate"] .node-title').allTextContents(),["Check the artifact","Approve release?"]);
+  await page.locator('.map-crumbs a[href="#/graph"]').click();
+  await page.getByRole("button",{name:"Fit",exact:true}).click();
+  assert.equal(await missions.count(),0);
+  await page.locator('#map-world [data-kind="Roadmap"]').click();
+  await page.getByRole("heading",{name:"Release plan",exact:true}).waitFor();
+  assert.deepEqual(await missions.locator(".node-title").allTextContents(),["mission-38"]);
+}
+
 (async()=>{
   const state=await fs.mkdtemp(path.join(os.tmpdir(),"swarm-console-"));
   const socket=path.join(state,"swarm.sock"), children=[];
@@ -155,13 +197,21 @@ async function retry(check) {
       await view.close();
     }
 
+    await checkGroupedProgramme(page,demo);
+    await page.reload();
     await page.goto(demo+"#/roadmap");
-    // A completed parent must never hide a failed required child, even in
-    // old feeds that omit the aggregate or recorded a stale aggregate.
-    assert.deepEqual(await page.evaluate(()=>{
-      const m={frames:new Map([["parent",{state:"done"}],["parent/child",{parent:"parent",state:"failed"}]]),runs:new Map(),decisions:new Map()};
-      return [missionState(m),missionState({...m,state:"done"})];
-    }),["failed","failed"]);
+    for(const [recorded,todos,want] of [
+      [undefined,["done","failed"],"failed"], ["done",["done","failed"],"failed"],
+      ["open",["failed","active"],"active"], ["open",["done","done"],"done"],
+      ["open",["done","dropped"],"done"], ["open",["dropped"],"dropped"],
+      ["open",["open","waiting"],"waiting"], ["open",["done","blocked"],"blocked"],
+      ["open",["open"],"open"], ["done",[],"done"]
+    ]){
+      const actual=await page.evaluate(([state,todos])=>missionState({
+        state,frames:new Map(todos.map((state,i)=>[i?"parent/child":"parent",{state}])),runs:new Map(),decisions:new Map()
+      }),[recorded,todos]);
+      assert.equal(actual,want,`Mission ${recorded} with todos ${todos}`);
+    }
     // Existing entity links and the offline journal still work.
     await visible(page.getByRole("heading",{name:"Objective graph"}));
     assert.equal(await page.locator(".edges>path").count(),4);
@@ -278,6 +328,9 @@ async function retry(check) {
     await page.goto(String(roleAddress).trim()+"/p/demo/");
     await visible(page.getByText("read-only",{exact:true}));
     await visible(page.locator('.gate-row strong').getByText("reviews",{exact:true}));
+    await page.locator(".gate-row").filter({hasText:"reviews"}).first().click();
+    await visible(page.locator("#node-panel h2").getByText("reviews",{exact:true}));
+    await page.goto(String(roleAddress).trim()+"/p/demo/#/overview");
     const controls=page.locator("[data-decision],[data-intent]");
     assert.equal(await controls.count(),0);
     await socketRequest(socket,"POST","/v1/p/demo/autopilot/pause",{});
@@ -291,13 +344,15 @@ async function retry(check) {
     const post=(route,body)=>socketRequest(socket,"POST",prefix+route,body);
     const external=new URL("/source-record",root).href;
     const refs=["group/repo#123","@author-handle","d-20000101-abc123",external];
-    const noteTitle="Collected evidence "+refs.slice(0,3).join(" ");
-    await put("/nodes/"+refs[2],{kind:"note",title:noteTitle,author:refs[1],links:[...refs,"#/timeline/1"]});
+    const noteTitle="Collected evidence "+refs.join(" "),publicTitle="Collected evidence [ref] [author] [source] [link]";
+    const body="See "+external+" for "+refs[0]+" from "+refs[1]+".",publicBody="See [link] for [ref] from [author].";
+    await put("/nodes/"+refs[2],{kind:"note",title:noteTitle,body,author:refs[1],links:[...refs,"#/timeline/1"]});
     await put("/missions/measure",{actions:[{id:"inspection",kind:"input"}]});
     await put("/nodes/quality",{kind:"goal",title:"Quality",depends_on:["measure",refs[2]]});
     await post("/autopilot/limits",{per_day:{tokens:10000},per_mission:{tokens:2500}});
     const at="2026-01-01T10:00:00Z";
-    for(const [version,value] of [["v1",1],["v2",2],["v1",3]])await post("/goals/quality/scores",{version,value,at});
+    const longVersion="swarm-gnosh "+"e22f".repeat(10);
+    for(const [version,value] of [["v1",1],[longVersion,2],["v1",3]])await post("/goals/quality/scores",{version,value,at});
     const field=root+"/p/field/#/";
     await page.goto(field+"overview");
     await visible(page.getByText("0 / 10,000",{exact:true}));
@@ -310,17 +365,25 @@ async function retry(check) {
     await visible(page.locator('.map-crumbs a[href="#/graph/%40project/quality"]'));
     for(const route of ["notes","replay"]){
       await page.goto(field+route);
-      await visible(page.locator(route==="notes"?".postit h3":".tl-list li").filter({hasText:"Collected evidence"}).first());
+      await visible(page.locator(route==="notes"?".postit h3":".tl-list li").filter({hasText:publicTitle}).first());
+      if(route==="notes")await visible(page.getByText(publicBody,{exact:true}));
       const markup=await page.locator("main").innerHTML();
       for(const ref of refs)assert.ok(!markup.includes(ref),"Viewer "+route+" exposed a source");
     }
     await page.goto(field+"notes");
     await visible(page.locator(".score-chart"));
     const slots=await page.locator(".score-chart").evaluate(svg=>({
-      labels:[...svg.querySelectorAll("text[text-anchor=middle]")].map(e=>[e.textContent,e.getAttribute("x")]),
+      labels:[...svg.querySelectorAll("text[text-anchor=middle]")].map(e=>[e.textContent,e.getAttribute("x"),e.parentNode.querySelector("title").textContent]),
+      inside:[...svg.querySelectorAll("text")].every(e=>{
+        const b=e.getBBox(),v=svg.viewBox.baseVal;
+        return b.x>=v.x&&b.y>=v.y&&b.x+b.width<=v.x+v.width&&b.y+b.height<=v.y+v.height;
+      }),
       dots:[...svg.querySelectorAll("circle")].map(e=>e.getAttribute("cx"))
     }));
-    assert.deepEqual(slots.labels.map(l=>l[0]),["v1","v2"]);
+    assert.ok(slots.inside,"Score labels outside the viewBox");
+    assert.deepEqual(slots.labels.map(l=>l[2]),["v1",longVersion]);
+    assert.equal(slots.labels[0][0],"v1");
+    assert.match(slots.labels[1][0],/…$/);
     assert.notEqual(slots.labels[0][1],slots.labels[1][1]);
     assert.deepEqual(slots.dots,[slots.labels[0][1],slots.labels[1][1],slots.labels[0][1]]);
     for(const route of ["graph","notes","history"]){
@@ -328,10 +391,12 @@ async function retry(check) {
       assert.ok(response.ok());
       const data=await response.text();
       for(const ref of refs)assert.ok(!data.includes(ref),"Viewer "+route+" response exposed a source");
+      assert.ok(data.includes(publicTitle)&&data.includes(publicBody),"Viewer "+route+" lost note text");
     }
     await page.setExtraHTTPHeaders({"X-Console-Identity":"ops"});
     await page.reload();
     await visible(page.getByRole("link",{name:external,exact:true}));
+    await visible(page.getByText(body,{exact:true}));
     for(const ref of refs)assert.ok((await page.locator(".postit").innerText()).includes(ref));
     await page.goto(field+"replay");
     await visible(page.getByText("added "+noteTitle,{exact:true}));

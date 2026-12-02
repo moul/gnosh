@@ -108,7 +108,12 @@ func insightRoutes(mux *http.ServeMux, cfg Config, access accessPolicy) {
 
 // Notes can cite an external source both in metadata and inline in their title
 // or body. Project the same public text into the graph, its replay and history.
-var noteSource = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>"']+|(?:mailto:)?[\w.%+-]+@[\w.-]+|(?:[\w.-]+/)+[\w.-]+#[0-9]+|@[\w.-]+|\bd-[0-9]{8}-[a-z0-9]+\b|\bdispatch[-:/][\w.-]+`)
+const noteURLPrefix = `(?:(?:[a-z][a-z0-9+.-]*:)?//|\bwww\.|\b(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::[0-9]+)?/)`
+
+var startsNoteURL = regexp.MustCompile(`(?i)^` + noteURLPrefix)
+var noteSource = regexp.MustCompile(`(?i)` + noteURLPrefix + `[^\s<>"'\x60]*|` +
+	`(?:mailto:)?[\w.%+-]+@[\w.-]+|(?:[\w.-]+/)+[\w.-]+#[0-9]+|@[\w-]+(?:\.[\w-]+)*|` +
+	`\bd-[0-9]{8}-[a-z0-9]+\b|\bdispatch[-:/][\w.-]+`)
 var consoleNoteLink = regexp.MustCompile(`^(?:/p/[a-zA-Z0-9._-]+/|/)?#/`)
 
 func publicNoteID(id string) string {
@@ -121,7 +126,25 @@ func publicNoteID(id string) string {
 	return id
 }
 
-func publicNoteText(text string) string { return noteSource.ReplaceAllString(text, "[source]") }
+func publicNoteText(text string) string {
+	return noteSource.ReplaceAllStringFunc(text, func(source string) string {
+		switch {
+		case startsNoteURL.MatchString(source):
+			// Keep sentence punctuation and the closing delimiter of a Markdown link.
+			link := strings.TrimRight(source, ".,;:!?")
+			if strings.HasSuffix(link, ")") && strings.Count(link, ")") > strings.Count(link, "(") {
+				link = link[:len(link)-1]
+			}
+			return "[link]" + source[len(link):]
+		case strings.HasPrefix(source, "@"):
+			return "[author]"
+		case strings.Contains(source, "#"):
+			return "[ref]"
+		default:
+			return "[source]"
+		}
+	})
+}
 
 func publicNote(n *swarm.GraphNode) {
 	n.ID = publicNoteID(n.ID)

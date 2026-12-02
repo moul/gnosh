@@ -1,5 +1,5 @@
 sectionViews.graph=parts=>graphView(parts);
-const camera={key:"",x:0,y:0,k:1,bounds:null,search:"",panel:null,size:""};
+const camera={key:"",x:0,y:0,k:1,fitScale:1,bounds:null,search:"",panel:null,size:""};
 const relation={contains:"Contains",depends:"Requires",cause:"Caused by",attempt:"Attempts",observed:"Observed",checkpoint:"Checkpoint"};
 function graphScene(parts=readRoute()){
   const w=workIndex(),href=hash(...parts),item=w.nodes.get(href);
@@ -14,12 +14,15 @@ function graphScene(parts=readRoute()){
   if(item.f)crumbs.push(w.nodes.get(frameHref(m.id,item.f.id)));
   if(!crumbs.includes(item))crumbs.push(item);
   let nodes=[];
-  const missions=entries(model.missions).map(m=>w.nodes.get(missionHref(m.id)));
-  if(item===w.programme)nodes=[w.roadmap,...w.goals,...missions];
-  else if(item===w.roadmap){
-    nodes=[...w.roadmapGoals,...w.projectNodes,...missions];
+  const memberMissions=()=>(w.outgoing.get(href)||[]).filter(e=>e.kind==="contains").map(e=>w.nodes.get(e.to)).filter(n=>n.type==="Mission");
+  const overview=item===w.programme||item===w.roadmap;
+  const grouped=overview&&1+w.goals.length+model.missions.size>=15;
+  if(overview){
+    nodes=item===w.programme?[w.roadmap,...w.goals]:[...w.roadmapGoals,...w.projectNodes];
+    if(!grouped)nodes.push(...entries(model.missions).map(m=>w.nodes.get(missionHref(m.id))));
+    else if(item===w.roadmap)nodes.push(...memberMissions());
   }
-  else if(w.roadmapGoals.includes(item))nodes=[item,...(item.raw.missions||[]).map(id=>w.nodes.get(missionHref(id))).filter(Boolean)];
+  else if(w.roadmapGoals.includes(item))nodes=[item,...memberMissions()];
   else if(item.type==="Mission")nodes=[...w.nodes.values()].filter(n=>n.m===m&&["Todo","Gate","Human action","Observation","Decision"].includes(n.type));
   else{
     const links=[...(w.incoming.get(href)||[]),...(w.outgoing.get(href)||[])];
@@ -28,7 +31,7 @@ function graphScene(parts=readRoute()){
   const visible=new Set(nodes.map(n=>n.href));
   let edges=w.edges.filter(e=>visible.has(e.from)&&visible.has(e.to));
   if(item===w.programme)edges=edges.filter(e=>e.from!==w.roadmap.href||!(w.incoming.get(e.to)||[]).some(a=>a.kind==="depends"&&visible.has(a.from)));
-  return {item,nodes,edges,crumbs,up:crumbs.at(-2)?.href||programmeHref(),level:item.type};
+  return {item,nodes,edges,crumbs,grouped,up:crumbs.at(-2)?.href||programmeHref(),level:item.type};
 }
 // Place a DAG in dependency order. A layer is centred on the widest row.
 // Portrait uses top-to-bottom flow. Malformed cycles still get a visible row.
@@ -106,12 +109,15 @@ function nodeDrawing(n,layout,mini,selected,href=n.href){
   const duration=Number.isFinite(n.duration)?fmtSeconds(n.duration):"";
   const score=n.score?`Score ${n.score.value}`:"";
   const meta=[score,n.owner,duration].filter(Boolean).join(" · ")||n.id;
-  const tip=[n.title,state,score,n.owner,duration].filter(Boolean).join(" · ");
-  return `<a href="${esc(href)}" data-kind="${esc(n.type)}" class="map-node sw-${esc(n.state)}${selected?" picked":""}" transform="translate(${x} ${y})" aria-label="${esc(n.title+" · "+n.type+" · "+state)}"><title>${esc(tip)}</title>
+  const badge=!mini&&n.type==="Goal"?count(n.missionCount,"mission"):"";
+  const badgeWidth=badge?badge.length*6+10:0;
+  const tip=[n.title,state,badge,score,n.owner,duration].filter(Boolean).join(" · ");
+  return `<a href="${esc(href)}" data-kind="${esc(n.type)}" class="map-node sw-${esc(n.state)}${selected?" picked":""}" transform="translate(${x} ${y})" aria-label="${esc([n.title,n.type,state,badge].filter(Boolean).join(" · "))}"><title>${esc(tip)}</title>
     ${n.type==="Note"?`<path class="node-box" d="M0 0H${width-14}l14 14v${height-14}H0z M${width-14} 0v14h14"/>`:
       `<rect class="node-box" width="${width}" height="${height}" rx="${n.type==="Goal"?17:7}"/>`}<circle class="node-dot" cx="12" cy="13" r="3.3"/>
     <text class="node-id" x="21" y="16">${esc(fitLabel(label.toUpperCase(),width-30,"9px monospace"))}</text><text class="node-title" x="10" y="${mini?34:37}">${esc(fitLabel(n.title,width-19,"600 12px Inter, sans-serif"))}</text>
-    ${mini?"":`<text class="node-meta" x="10" y="55">${esc(fitLabel(meta,width-19,"9.5px monospace"))}</text>`}</a>`;
+    ${mini?"":`<text class="node-meta" x="10" y="55">${esc(fitLabel(meta,width-19-badgeWidth,"9.5px monospace"))}</text>`}
+    ${badge?`<g class="mission-count" transform="translate(${width-8-badgeWidth} 43)"><rect width="${badgeWidth}" height="17" rx="8"/><text x="${badgeWidth/2}" y="12" text-anchor="middle">${badge}</text></g>`:""}</a>`;
 }
 function graphMini(legacy=false){
   const w=workIndex();
@@ -179,7 +185,7 @@ function graphView(parts){
   camera.bounds=l;
   const crumbs=s.crumbs.map((c,i)=>i===s.crumbs.length-1?`<b aria-current="page">${esc(c.id==="programme"?"Programme":c.title)}</b>`:outlineLink(c.href,c.id==="programme"?"Programme":c.title)).join("");
   const mini=s.nodes.map(node=>{const p=l.pos.get(node.href);return `<rect class="mini-node sw-${esc(node.state)}" x="${p.x}" y="${p.y}" width="${l.width}" height="${l.height}" rx="5"/>`}).join("");
-  const svg=`<svg id="map-svg" tabindex="0" aria-label="Interactive ${esc(s.level)} graph">${arrowDef("map")}<g id="map-world">${s.edges.map(e=>wire(e,l,false)).join("")}${s.nodes.map(a=>nodeDrawing(a,l,false,a===n)).join("")}</g></svg>`;
+  const svg=`<svg id="map-svg" ${s.grouped?"data-grouped":""} tabindex="0" aria-label="Interactive ${esc(s.level)} graph">${arrowDef("map")}<g id="map-world">${s.edges.map(e=>wire(e,l,false)).join("")}${s.nodes.map(a=>nodeDrawing(a,l,false,a===n)).join("")}</g></svg>`;
   return `<div class="page-title"><div><div class="overline">${icon("graph",13)} Work graph</div><h1>${esc(n===workIndex().programme?"Programme":n.title)}</h1></div><button class="soft-btn" data-map="details" aria-expanded="${camera.panel}">${icon("book",15)} Details</button></div>
     <div class="map-card"><div class="map-bar"><nav class="map-crumbs" aria-label="Graph breadcrumb">${crumbs}</nav><div class="map-search"><label>${icon("search",14)}<input id="map-search" type="search" data-search autocomplete="off" placeholder="Find a node" aria-label="Find a node"><kbd>/</kbd></label><div id="map-results" hidden></div></div></div>
     <div class="map-body${camera.panel?" inspecting":""}"><div class="map-stage"><div class="stage-label">${esc(s.level)} view <span>· ${count(s.nodes.length,"node")}</span></div>${s.nodes.length?svg:empty("No nodes in this scope yet.")}
@@ -203,6 +209,12 @@ function zoomAt(factor,px,py){
   const k=clampZoom(camera.k*factor),ratio=k/camera.k;
   camera.x=px-(px-camera.x)*ratio;camera.y=py-(py-camera.y)*ratio;camera.k=k;
   paintCamera();
+  const svg=document.querySelector("#map-svg[data-grouped]");
+  if(svg&&factor>1&&k>=camera.fitScale*1.6){
+    const box=svg.getBoundingClientRect();
+    const goal=document.elementFromPoint(box.left+px,box.top+py)?.closest('#map-world [data-kind="Goal"]');
+    if(goal){insight.dragging=false;location.hash=goal.getAttribute("href")}
+  }
 }
 function graphControl(action){
   if(action==="details"){camera.panel=!camera.panel;camera.size="";render();return}
@@ -211,6 +223,7 @@ function graphControl(action){
   const w=svg.clientWidth,h=svg.clientHeight,l=camera.bounds;
   if(action==="fit"){
     camera.k=Math.min(1.45,clampZoom(Math.min((w-26)/l.w,(h-(camera.panel&&l.portrait?72:100))/l.h)));
+    camera.fitScale=camera.k;
     camera.x=(w-l.w*camera.k)/2;camera.y=(h-l.h*camera.k)/2;
     paintCamera();
   }else{

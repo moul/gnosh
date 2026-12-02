@@ -123,6 +123,8 @@ body>footer button,.soft-btn,.time-label button{font:600 12px Inter,sans-serif;b
 .node-title{font:600 12px Inter,sans-serif;fill:var(--ink);letter-spacing:-.015em}
 .node-meta{font-size:9.5px}
 .overview-scale .node-meta{visibility:hidden}
+.mission-count rect{fill:var(--soft)}
+.mission-count text{font:10px var(--mono);fill:var(--ink)}
 .wire{stroke:var(--wire);stroke-width:1.65;fill:none}
 .wire.contains,.wire.attempt{stroke-dasharray:4 4}
 .wire.cause,.wire.checkpoint,.wire.observed{stroke:#b08a45;stroke-dasharray:2 3}
