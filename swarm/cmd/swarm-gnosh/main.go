@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
@@ -45,7 +46,17 @@ func engineVersion() string {
 		return "gnosh"
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	return strings.TrimSpace(line)[:min(80, len(strings.TrimSpace(line)))]
+	line = strings.TrimSpace(line)
+	if len(line) > 80 {
+		// Cut at the last rune boundary at or before 80 bytes, so a
+		// multi-byte character is never split in half.
+		end := 80
+		for end > 0 && !utf8.RuneStart(line[end]) {
+			end--
+		}
+		line = line[:end]
+	}
+	return line
 }
 
 func ctl(j swarm.Job, args ...string) *exec.Cmd {

@@ -55,17 +55,19 @@ func TestEngineVersion(t *testing.T) {
 		name    string
 		version string
 		write   bool
+		line    string
 		want    string
 	}{
-		{"SWARM_GNOSH_VERSION wins", "v9.9.9", false, "v9.9.9"},
-		{"first line cut to 80 bytes", "", true, long[:80]},
-		{"gnosh binary missing", "", false, "gnosh"},
+		{"SWARM_GNOSH_VERSION wins", "v9.9.9", false, "", "v9.9.9"},
+		{"first line cut to 80 bytes", "", true, long, long[:80]},
+		{"cut at 80 bytes keeps whole runes", "", true, strings.Repeat("g", 79) + "é and more text", strings.Repeat("g", 79)},
+		{"gnosh binary missing", "", false, "", "gnosh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := missing
 			if tc.write {
 				bin = filepath.Join(t.TempDir(), "gnosh")
-				script := "#!/bin/sh\necho '" + long + "'\necho second line\n"
+				script := "#!/bin/sh\necho '" + tc.line + "'\necho second line\n"
 				if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 					t.Fatal(err)
 				}
