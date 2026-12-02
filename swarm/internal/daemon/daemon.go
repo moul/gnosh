@@ -19,6 +19,7 @@ import (
 
 // Config holds the swarmd parameters.
 type Config struct {
+	Planner      string        // optional local planner executable
 	State        string        // private state directory
 	Driver       string        // default headless engine adapter executable
 	EngineID     string        // default stable backend/profile identity
@@ -91,7 +92,17 @@ func Run(ctx context.Context, cfg Config, ready func(socket string)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sock := Socket(cfg.State)
-	p := &projects{cfg: cfg, sock: sock, ctx: ctx, fail: make(chan error, 1), all: map[string]*runtime{}}
+	global, err := swarm.OpenGlobalAutopilot(cfg.State)
+	if err != nil {
+		return err
+	}
+	if cfg.Planner != "" {
+		cfg.Planner, err = resolve(cfg.Planner)
+		if err != nil {
+			return err
+		}
+	}
+	p := &projects{global: global, ready: make(chan struct{}), cfg: cfg, sock: sock, ctx: ctx, fail: make(chan error, 1), all: map[string]*runtime{}}
 	defer p.stopAll()
 	metas, err := swarm.ListProjects(cfg.State)
 	if err != nil {
@@ -104,6 +115,7 @@ func Run(ctx context.Context, cfg Config, ready func(socket string)) error {
 		}
 		p.all[meta.ID] = rt
 	}
+	close(p.ready)
 	if i, err := os.Lstat(sock); err == nil {
 		if i.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("refusing to replace non-socket %s", sock)

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 // Graph journal entry kinds. The project graph grows only by these and by
@@ -38,13 +40,15 @@ const (
 // NodeSpec creates or edits a note or a goal. At, when set, records the
 // event at that time instead of now (for facts that happened earlier).
 type NodeSpec struct {
-	Kind   string     `json:"kind"`
-	Title  string     `json:"title"`
-	Body   string     `json:"body,omitempty"`
-	State  string     `json:"state,omitempty"` // notes only: todo or done
-	Author string     `json:"author,omitempty"`
-	Links  []string   `json:"links,omitempty"`
-	At     *time.Time `json:"at,omitempty"`
+	DependsOn []string                `json:"depends_on,omitempty"` // add these edges with the node
+	Requires  []autopilot.Requirement `json:"requires,omitempty"`
+	Kind      string                  `json:"kind"`
+	Title     string                  `json:"title"`
+	Body      string                  `json:"body,omitempty"`
+	State     string                  `json:"state,omitempty"` // notes only: todo or done
+	Author    string                  `json:"author,omitempty"`
+	Links     []string                `json:"links,omitempty"`
+	At        *time.Time              `json:"at,omitempty"`
 }
 
 // StateChange is one state of a node from a revision on.
@@ -66,22 +70,25 @@ type ScorePoint struct {
 
 // GraphNode is a note, goal or mission of the project graph.
 type GraphNode struct {
-	ID       string        `json:"id"`
-	Kind     string        `json:"kind"`
-	Title    string        `json:"title"`
-	Body     string        `json:"body,omitempty"`
-	State    string        `json:"state"`
-	Author   string        `json:"author,omitempty"`
-	Links    []string      `json:"links,omitempty"`
-	DoneAt   *time.Time    `json:"done_at,omitempty"`
-	AddedRev uint64        `json:"added_rev"`
-	AddedAt  time.Time     `json:"added_at"`
-	States   []StateChange `json:"states"`
-	Scores   []ScorePoint  `json:"scores,omitempty"`
+	autopilot.Origin
+	Requires []autopilot.Requirement `json:"requires,omitempty"`
+	ID       string                  `json:"id"`
+	Kind     string                  `json:"kind"`
+	Title    string                  `json:"title"`
+	Body     string                  `json:"body,omitempty"`
+	State    string                  `json:"state"`
+	Author   string                  `json:"author,omitempty"`
+	Links    []string                `json:"links,omitempty"`
+	DoneAt   *time.Time              `json:"done_at,omitempty"`
+	AddedRev uint64                  `json:"added_rev"`
+	AddedAt  time.Time               `json:"added_at"`
+	States   []StateChange           `json:"states"`
+	Scores   []ScorePoint            `json:"scores,omitempty"`
 }
 
 // GraphEdge is "From depends on To".
 type GraphEdge struct {
+	Required   bool      `json:"required,omitempty"`
 	From       string    `json:"from"`
 	To         string    `json:"to"`
 	AddedRev   uint64    `json:"added_rev"`
@@ -91,6 +98,8 @@ type GraphEdge struct {
 
 // GraphEvent is one step of the graph's growth, for the timeline.
 type GraphEvent struct {
+	autopilot.Origin
+	Stamp
 	Rev     uint64    `json:"rev"`
 	At      time.Time `json:"at"`
 	Kind    string    `json:"kind"`
@@ -100,7 +109,6 @@ type GraphEvent struct {
 	State   string    `json:"state,omitempty"`
 	Value   *float64  `json:"value,omitempty"`
 	Version string    `json:"version,omitempty"`
-	Build   string    `json:"build,omitempty"`
 }
 
 // Graph is the project graph replayed up to Rev.
@@ -150,10 +158,12 @@ func FoldGraph(entries []JournalEntry, rev uint64) Graph {
 			break
 		}
 		g.Rev = e.Rev
-		ev := GraphEvent{Rev: e.Rev, At: e.At, Kind: e.Kind, Node: e.Node, Target: e.Target, Title: e.Title, State: e.To, Build: e.Build}
+		base := GraphEvent{Rev: e.Rev, At: e.At, Origin: e.Origin, Stamp: Stamp{Build: e.Build, Driver: e.Driver, Engine: e.Engine}}
+		ev := base
+		ev.Kind, ev.Node, ev.Target, ev.Title, ev.State = e.Kind, e.Node, e.Target, e.Title, e.To
 		record := true
 		switch {
-		case e.Mission != "":
+		case e.Mission != "" && e.MissionRev != 0:
 			if actions[e.Mission] == nil {
 				actions[e.Mission] = map[string]string{}
 			}
@@ -173,7 +183,7 @@ func FoldGraph(entries []JournalEntry, rev uint64) Graph {
 			i, ok := index[e.Mission]
 			if !ok {
 				index[e.Mission] = len(g.Nodes)
-				g.Nodes = append(g.Nodes, GraphNode{ID: e.Mission, Kind: KindMission, Title: e.Mission, AddedRev: e.Rev, AddedAt: e.At, States: []StateChange{}})
+				g.Nodes = append(g.Nodes, GraphNode{Origin: e.Origin, ID: e.Mission, Kind: KindMission, Title: e.Mission, AddedRev: e.Rev, AddedAt: e.At, States: []StateChange{}})
 				i = len(g.Nodes) - 1
 				ev.Kind, ev.Node, ev.Title = JournalNodeAdded, e.Mission, e.Mission
 				setState(&g.Nodes[i], state, e)
@@ -185,7 +195,7 @@ func FoldGraph(entries []JournalEntry, rev uint64) Graph {
 			}
 		case e.Kind == JournalNodeAdded:
 			index[e.Node] = len(g.Nodes)
-			n := GraphNode{ID: e.Node, Kind: e.NodeKind, Title: e.Title, Body: e.Body, Author: e.Author, Links: e.Links, AddedRev: e.Rev, AddedAt: e.At, States: []StateChange{}}
+			n := GraphNode{Origin: e.Origin, Requires: e.Requires, ID: e.Node, Kind: e.NodeKind, Title: e.Title, Body: e.Body, Author: e.Author, Links: e.Links, AddedRev: e.Rev, AddedAt: e.At, States: []StateChange{}}
 			if n.Kind == KindNote {
 				setState(&n, e.To, e)
 			} else {
@@ -196,6 +206,9 @@ func FoldGraph(entries []JournalEntry, rev uint64) Graph {
 		case e.Kind == JournalNodeUpdated:
 			if i, ok := index[e.Node]; ok {
 				n := &g.Nodes[i]
+				if e.Requires != nil {
+					n.Requires = e.Requires
+				}
 				n.Title, n.Body, n.Author, n.Links = e.Title, e.Body, e.Author, e.Links
 			}
 		case e.Kind == JournalNodeState:
@@ -221,10 +234,40 @@ func FoldGraph(entries []JournalEntry, rev uint64) Graph {
 		if record {
 			g.Events = append(g.Events, ev)
 		}
+		addEdge := func(from, to string, required bool) {
+			g.Edges = append(g.Edges, GraphEdge{From: from, To: to, Required: required, AddedRev: e.Rev, AddedAt: e.At})
+			edge := base
+			edge.Kind, edge.Node, edge.Target = JournalEdgeAdded, from, to
+			g.Events = append(g.Events, edge)
+		}
+		for _, dep := range e.Dependencies {
+			addEdge(e.Node, dep, false)
+		}
+		// Materialize required edges once their mission appears in the graph.
+		if len(e.Requires) > 0 || ev.Kind == JournalNodeAdded && e.Mission != "" {
+			for _, n := range g.Nodes {
+				for _, r := range n.Requires {
+					if n.ID != e.Node && r.Mission != e.Mission {
+						continue
+					}
+					if _, ok := index[r.Mission]; !ok {
+						continue
+					}
+					i := slices.IndexFunc(g.Edges, func(edge GraphEdge) bool { return edge.From == n.ID && edge.To == r.Mission && edge.RemovedRev == 0 })
+					if i < 0 {
+						addEdge(n.ID, r.Mission, true)
+					} else {
+						g.Edges[i].Required = true
+					}
+				}
+			}
+		}
 		// Goals derive their state from their dependencies.
 		for _, d := range deriveGoals(g.Nodes, g.Edges, index) {
 			if setState(&g.Nodes[d.i], d.state, e) {
-				g.Events = append(g.Events, GraphEvent{Rev: e.Rev, At: e.At, Kind: JournalNodeState, Node: g.Nodes[d.i].ID, State: d.state, Build: e.Build})
+				change := base
+				change.Kind, change.Node, change.State = JournalNodeState, g.Nodes[d.i].ID, d.state
+				g.Events = append(g.Events, change)
 			}
 		}
 	}
@@ -287,6 +330,11 @@ func deriveGoals(nodes []GraphNode, edges []GraphEdge, index map[string]int) []d
 			return s
 		}
 		var states []string
+		for _, req := range nodes[i].Requires {
+			if _, exists := index[req.Mission]; !exists {
+				states = append(states, NodeTodo)
+			}
+		}
 		for _, d := range deps[id] {
 			states = append(states, state(d, depth+1))
 		}
@@ -353,6 +401,8 @@ func (s *Store) graphChange(at *time.Time, build func(Graph) ([]JournalEntry, er
 
 func (spec NodeSpec) validate() error {
 	switch {
+	case len(spec.Requires)+len(spec.DependsOn) > 1000:
+		return invalidf("too many prerequisites")
 	case spec.Kind != KindNote && spec.Kind != KindGoal:
 		return invalidf("kind must be note or goal")
 	case strings.TrimSpace(spec.Title) == "" || len(spec.Title) > 200:
@@ -361,6 +411,8 @@ func (spec NodeSpec) validate() error {
 		return invalidf("body, author or links too large")
 	case spec.Kind == KindNote && spec.State != "" && spec.State != NodeTodo && spec.State != NodeDone:
 		return invalidf("a note is todo or done")
+	case spec.Kind != KindGoal && len(spec.Requires) != 0:
+		return invalidf("only goals can require mission outcomes")
 	case spec.Kind == KindGoal && spec.State != "":
 		return invalidf("a goal's state derives from its dependencies")
 	}
@@ -381,10 +433,30 @@ func (s *Store) PutNode(id string, spec NodeSpec) (GraphNode, bool, error) {
 	if err := spec.validate(); err != nil {
 		return GraphNode{}, false, err
 	}
+	return s.putNode(id, spec, false)
+}
+
+// putNode commits a goal and its initial prerequisite edges together. The
+// planner compatibility endpoint can attach requirements to an existing goal.
+func (s *Store) putNode(id string, spec NodeSpec, planner bool) (GraphNode, bool, error) {
 	changed := false
 	g, err := s.graphChange(spec.At, func(g Graph) ([]JournalEntry, error) {
-		base := JournalEntry{Node: id, NodeKind: spec.Kind, Title: spec.Title, Body: spec.Body, Author: spec.Author, Links: spec.Links}
+		base := JournalEntry{Requires: spec.Requires, Node: id, NodeKind: spec.Kind, Title: spec.Title, Body: spec.Body, Author: spec.Author, Links: spec.Links}
 		n, ok := g.Node(id)
+		if err := s.validateRequirements(g, id, spec.Requires); err != nil {
+			return nil, err
+		}
+		extra, err := nodeDependencies(g, id, spec.DependsOn)
+		if err != nil {
+			return nil, err
+		}
+		base.Dependencies = extra
+		if ok && planner {
+			if n.Title != spec.Title {
+				return nil, fmt.Errorf("%w: goal title differs", ErrConflict)
+			}
+			base.Body, base.Author, base.Links = n.Body, n.Author, n.Links
+		}
 		if !ok {
 			if _, mission := s.missions[id]; mission {
 				return nil, fmt.Errorf("%w: %q is a mission", ErrConflict, id)
@@ -403,7 +475,10 @@ func (s *Store) PutNode(id string, spec NodeSpec) (GraphNode, bool, error) {
 			return nil, fmt.Errorf("%w: %q is a %s", ErrConflict, id, n.Kind)
 		}
 		var out []JournalEntry
-		if n.Title != spec.Title || n.Body != spec.Body || n.Author != spec.Author || !slices.Equal(n.Links, spec.Links) {
+		if spec.Requires != nil && len(n.Requires) > 0 && !slices.Equal(n.Requires, spec.Requires) {
+			return nil, fmt.Errorf("%w: required missions already defined", ErrConflict)
+		}
+		if len(extra) > 0 || n.Title != base.Title || n.Body != base.Body || n.Author != base.Author || !slices.Equal(n.Links, base.Links) || (spec.Requires != nil && !slices.Equal(n.Requires, spec.Requires)) {
 			base.Kind = JournalNodeUpdated
 			out = append(out, base)
 		}
@@ -465,7 +540,12 @@ func (s *Store) Edge(from, to string, remove bool, at *time.Time) (bool, error) 
 		for _, e := range g.Edges {
 			if e.RemovedRev == 0 {
 				live[e.From] = append(live[e.From], e.To)
-				exists = exists || (e.From == from && e.To == to)
+				if e.From == from && e.To == to {
+					if remove && e.Required {
+						return nil, fmt.Errorf("%w: required mission outcome", ErrConflict)
+					}
+					exists = true
+				}
 			}
 		}
 		if remove {
@@ -478,19 +558,8 @@ func (s *Store) Edge(from, to string, remove bool, at *time.Time) (bool, error) 
 		if exists {
 			return nil, nil
 		}
-		// Refuse a cycle: to must not reach from.
-		seen := map[string]bool{}
-		stack := []string{to}
-		for len(stack) > 0 {
-			id := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if id == from {
-				return nil, invalidf("%s already depends on %s: the edge would close a cycle", to, from)
-			}
-			if !seen[id] {
-				seen[id] = true
-				stack = append(stack, live[id]...)
-			}
+		if err := checkEdge(live, from, to); err != nil {
+			return nil, err
 		}
 		changed = true
 		return []JournalEntry{{Kind: JournalEdgeAdded, Node: from, Target: to}}, nil
@@ -523,4 +592,22 @@ func (s *Store) Score(id string, value float64, metric, version string, at *time
 	}
 	n, _ := g.Node(id)
 	return n.Scores[len(n.Scores)-1], nil
+}
+
+func checkEdge(live map[string][]string, from, to string) error {
+	// Refuse a cycle: to must not reach from.
+	seen := map[string]bool{}
+	stack := []string{to}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if id == from {
+			return invalidf("%s already depends on %s: the edge would close a cycle", to, from)
+		}
+		if !seen[id] {
+			seen[id] = true
+			stack = append(stack, live[id]...)
+		}
+	}
+	return nil
 }

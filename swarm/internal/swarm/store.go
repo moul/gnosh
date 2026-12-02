@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gnosh-ai/gnosh/swarm/sdk/agentapi"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,21 +12,29 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/sdk/agentapi"
 )
 
 type Store struct {
-	dir      string
-	lock     *os.File
-	mu       sync.Mutex
-	missions map[string]Mission // published values (including children) are immutable
-	fault    error
-	journal  []JournalEntry // every change, in order; Rev is the index plus one
-	torn     bool           // the journal had a torn tail, cut at load
-	problems []string       // disagreements between the journal and the snapshots at load
-	series   *series
-	observe  func(JournalEntry)
-	now      func() time.Time
-	stamp    Stamp
+	projectID string
+	global    *GlobalAutopilot
+	hasPlans  bool
+	pilot     autopilot.Ledger
+	changed   chan struct{}
+	dir       string
+	lock      *os.File
+	mu        sync.Mutex
+	missions  map[string]Mission // published values (including children) are immutable
+	fault     error
+	journal   []JournalEntry // every change, in order; Rev is the index plus one
+	torn      bool           // the journal had a torn tail, cut at load
+	problems  []string       // disagreements between the journal and the snapshots at load
+	series    *series
+	observe   func(JournalEntry)
+	now       func() time.Time
+	stamp     Stamp
 }
 
 type settings struct {
@@ -58,7 +65,17 @@ func Open(dir, engine string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("state directory is locked: %w", err)
 	}
-	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(4000), now: time.Now, stamp: Stamp{Build: Build(), Engine: engine}}
+	s := &Store{changed: make(chan struct{}, 1), dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(4000), now: time.Now, stamp: Stamp{Build: Build(), Engine: engine}}
+	s.projectID = DefaultProject
+	if exists(filepath.Join(dir, projectFile)) {
+		meta, err := ReadProject(filepath.Dir(filepath.Dir(dir)), filepath.Base(dir))
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.projectID = meta.ID
+	}
+	s.pilot = autopilot.NewLedger(s.projectID)
 	if err := migrate(dir); err != nil {
 		s.Close()
 		return nil, err
@@ -163,7 +180,7 @@ func (s *Store) load(engine string) error {
 		if err := json.Unmarshal(data, &m); err != nil {
 			return fmt.Errorf("mission %s: %w", id, err)
 		}
-		if m.ID != id || m.Revision == 0 || m.Status != m.status() {
+		if (m.Workspace != "" && !segment.MatchString(m.Workspace)) || m.ID != id || m.Revision == 0 || m.Status != m.status() {
 			return fmt.Errorf("inconsistent mission %s", id)
 		}
 		if err := m.definition().validate(); err != nil {
@@ -183,6 +200,7 @@ func (s *Store) load(engine string) error {
 				return fmt.Errorf("invalid status in %s/%s", id, a.ID)
 			}
 		}
+		m.Project = s.projectID
 		s.missions[id] = m
 	}
 	return s.loadJournal()
@@ -197,46 +215,59 @@ func (s *Store) loadJournal() error {
 	journaled := map[string]bool{}
 	for _, e := range entries {
 		journaled[e.Mission] = true
+		s.foldEvent(e)
 		s.series.observe(e, s.journal)
+	}
+	if err := s.recoverCommit(); err != nil {
+		return err
+	}
+	for _, e := range s.journal[len(entries):] {
+		journaled[e.Mission] = true
 	}
 	if err := s.importMissions(journaled); err != nil {
 		return err
 	}
+	s.restoreOrigins()
 	s.problems = s.verifyJournal()
 	return nil
 }
 
 func (s *Store) put(m Mission) (Mission, error) {
+	return s.putEvents(m, nil)
+}
+
+func (s *Store) putEvents(m Mission, prefix []JournalEntry) (Mission, error) {
 	m.Status = m.status()
 	var old *Mission
 	if prev, ok := s.missions[m.ID]; ok {
 		old = &prev
 	}
-	// The journal is written ahead of the snapshot: a crash between the two
-	// leaves an entry the doctor reports, never a change the journal lacks.
-	if err := s.appendJournal(diff(old, m)); err != nil {
-		s.fault = fmt.Errorf("append journal: %w", err)
+	now := s.now().UTC()
+	entries := s.prepareEvents(old, &m, prefix, now)
+	if err := s.commitMission(m, entries, now); err != nil {
+		s.fault = fmt.Errorf("commit mission: %w", err)
 		return Mission{}, s.fault
 	}
-	err := saveJSON(filepath.Join(s.dir, "missions", m.ID+".json"), m)
-	if err != nil {
-		s.fault = fmt.Errorf("persist mission: %w", err)
-		return Mission{}, s.fault
-	}
-	s.missions[m.ID] = m
 	return m, nil
 }
 
 func sameDefinition(a, b Definition) bool {
-	return slices.Equal(a.Goals, b.Goals) && slices.EqualFunc(a.Actions, b.Actions, func(x, y ActionSpec) bool {
+	return a.Project == b.Project && slices.Equal(a.Goals, b.Goals) && slices.EqualFunc(a.Actions, b.Actions, func(x, y ActionSpec) bool {
 		return x.ID == y.ID && x.Kind == y.Kind && x.Prompt == y.Prompt && x.Priority == y.Priority && slices.Equal(x.DependsOn, y.DependsOn) && samePolicy(x.Retry, y.Retry)
 	})
 }
 
 func (s *Store) Create(id string, d Definition) (Mission, bool, error) {
+	if d.Project != "" && d.Project != s.projectID {
+		return Mission{}, false, invalidf("mission belongs to another project")
+	}
+	d.Project = s.projectID
 	var planning *agentapi.State
 	if !segment.MatchString(id) {
 		return Mission{}, false, fmt.Errorf("%w: invalid mission id", ErrInvalid)
+	}
+	if slices.ContainsFunc(d.Actions, func(a ActionSpec) bool { return a.Kind == "planner" }) {
+		return Mission{}, false, fmt.Errorf("%w: planner actions are generated by goals", ErrInvalid)
 	}
 	if err := d.validate(); err != nil {
 		return Mission{}, false, err
@@ -257,25 +288,45 @@ func (s *Store) Create(id string, d Definition) (Mission, bool, error) {
 		return Mission{}, false, s.fault
 	}
 	if m, ok := s.missions[id]; ok {
-		if !sameDefinition(m.definition(), d) {
+		if !sameDefinition(m.submittedDefinition(), d) {
 			return Mission{}, false, fmt.Errorf("%w: mission already has another definition", ErrConflict)
 		}
 		return m, false, nil
 	}
-	for _, dir := range []string{s.Project(id), s.Control(id)} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return Mission{}, false, err
-		}
-		if err := syncDir(filepath.Dir(dir)); err != nil {
-			return Mission{}, false, err
-		}
-	}
-	m := Mission{ID: id, Revision: 1, Planning: planning}
+	m := Mission{ID: id, Project: d.Project, Revision: 1, Planning: planning}
 	for _, spec := range d.Actions {
 		m.Actions = append(m.Actions, Action{ActionSpec: spec, Status: Pending})
 	}
-	m, err := s.put(m)
+	if s.hasPlans {
+		graph := FoldGraph(s.journal, uint64(len(s.journal)))
+		for _, n := range graph.Nodes {
+			for i := range n.Requires {
+				task := autopilot.Task{Goal: autopilot.GoalNode(s.projectID, n.ID), Index: i}
+				if task.MissionID() == id {
+					return Mission{}, false, fmt.Errorf("%w: reserved planning mission ID", ErrConflict)
+				}
+			}
+		}
+	}
+	m, err := s.createLocked(m)
 	return m, true, err
+}
+
+func (s *Store) createLocked(m Mission) (Mission, error) {
+	for _, kind := range []string{KindNote, KindGoal} {
+		if _, ok := s.pilot.Nodes[kind+"/"+s.projectID+"/"+m.ID]; ok {
+			return Mission{}, fmt.Errorf("%w: %q is a %s", ErrConflict, m.ID, kind)
+		}
+	}
+	for _, dir := range []string{s.Project(m.workspace()), s.Control(m.ID)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return Mission{}, err
+		}
+		if err := syncDir(filepath.Dir(dir)); err != nil {
+			return Mission{}, err
+		}
+	}
+	return s.put(m)
 }
 
 func (s *Store) List() ([]Mission, error) {

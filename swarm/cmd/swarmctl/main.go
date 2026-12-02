@@ -35,27 +35,23 @@ func main() {
 	}
 }
 
-func envOr(name, def string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
-	}
-	return def
-}
-
 func run(ctx context.Context, args []string, input io.Reader, output, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("swarmctl", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	base := fs.String("url", os.Getenv("SWARM_URL"), "daemon base URL (or SWARM_URL)")
 	socket := fs.String("socket", os.Getenv("SWARM_SOCKET"), "daemon Unix socket (or SWARM_SOCKET)")
 	mission := fs.String("mission", os.Getenv("SWARM_MISSION"), "mission ID (or SWARM_MISSION)")
+	project := fs.String("project", os.Getenv("SWARM_PROJECT"), "project ID (or SWARM_PROJECT)")
 	actor := fs.String("actor", os.Getenv("SWARM_ACTOR"), "actor ID (or SWARM_ACTOR)")
 	fs.Usage = func() {
 		fmt.Fprintln(diagnostics, "swarmctl (-socket FILE | -url URL) -mission ID -actor ID COMMAND [JSON]")
 		fmt.Fprintln(diagnostics, "Commands: read-objective, propose-action, record-observation, attach-evidence, request-evaluation, mcp")
 		fmt.Fprintln(diagnostics, "Each operation reads one JSON object from its argument or stdin. The mcp command uses stdio.")
+		fmt.Fprintln(diagnostics, "swarmctl -socket FILE [-project ID] [-mission ID] autopilot pause|resume|step|drain|status")
+		fmt.Fprintln(diagnostics, "swarmctl -socket FILE gate approve|reject MISSION/ACTION -m COMMENT")
+		fmt.Fprintln(diagnostics, "swarmctl -socket FILE human done MISSION/ACTION [-m OUTPUT]")
 		fs.PrintDefaults()
 	}
-	project := fs.String("project", envOr("SWARM_PROJECT", "demo"), "project ID for project and graph commands (or SWARM_PROJECT)")
 	usage := fs.Usage
 	fs.Usage = func() { usage(); fmt.Fprintln(diagnostics, graphUsage) }
 	if err := fs.Parse(args); err != nil {
@@ -63,7 +59,16 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 	}
 	rest := fs.Args()
 	if len(rest) > 0 && graphCommands[rest[0]] {
+		if *project == "" {
+			*project = "demo"
+		}
 		return runGraph(ctx, *socket, *project, rest, input, output, diagnostics)
+	}
+	if len(rest) > 0 && (rest[0] == "autopilot" || rest[0] == "gate" || rest[0] == "human") {
+		if *socket == "" || *base != "" {
+			return errors.New("operator commands require -socket FILE")
+		}
+		return operator(ctx, rest, *socket, *project, *mission, output, diagnostics)
 	}
 	if len(rest) < 1 || len(rest) > 2 {
 		fs.Usage()

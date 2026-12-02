@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/gnosh-ai/gnosh/swarm/sdk"
-	"github.com/gnosh-ai/gnosh/swarm/sdk/agentapi"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/sdk"
+	"github.com/gnosh-ai/gnosh/swarm/sdk/agentapi"
 )
 
 var (
@@ -30,13 +32,14 @@ const (
 )
 
 type Definition struct {
+	Project string         `json:"project,omitempty"`
 	Goals   []sdk.GoalSpec `json:"goals,omitempty"`
 	Actions []ActionSpec   `json:"actions"`
 }
 
 type ActionSpec struct {
 	ID        string   `json:"id"`
-	Kind      string   `json:"kind"` // input or gnosh
+	Kind      string   `json:"kind"` // input, gnosh, planner, gate or human
 	DependsOn []string `json:"depends_on,omitempty"`
 	Prompt    string   `json:"prompt,omitempty"`
 	Priority  int      `json:"priority,omitempty"`
@@ -45,6 +48,11 @@ type ActionSpec struct {
 }
 
 type Action struct {
+	autopilot.Origin
+	WaitingSince *time.Time       `json:"waiting_since,omitempty"`
+	Repair       bool             `json:"repair,omitempty"`
+	ReviewWork   string           `json:"review_work,omitempty"`
+	Usage        *autopilot.Usage `json:"usage,omitempty"`
 	ActionSpec
 	Status    string `json:"status"`
 	RunKey    string `json:"run_key,omitempty"`
@@ -72,11 +80,16 @@ type Proof struct {
 }
 
 type Mission struct {
-	Planning *agentapi.State `json:"planning,omitempty"`
-	ID       string          `json:"id"`
-	Revision uint64          `json:"revision"`
-	Status   string          `json:"status"`
-	Actions  []Action        `json:"actions"`
+	autopilot.Origin
+	Project      string           `json:"project,omitempty"`
+	Workspace    string           `json:"workspace,omitempty"`     // driver directory of a pre-project mission
+	PlannerUsage *autopilot.Usage `json:"planner_usage,omitempty"` // receipt of the planning run that created this mission
+	PlanTask     *autopilot.Task  `json:"plan_task,omitempty"`
+	Planning     *agentapi.State  `json:"planning,omitempty"`
+	ID           string           `json:"id"`
+	Revision     uint64           `json:"revision"`
+	Status       string           `json:"status"`
+	Actions      []Action         `json:"actions"`
 }
 
 func actionID(id string) bool {
@@ -95,6 +108,9 @@ func (d Definition) validate() error {
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 	}
+	if d.Project != "" && !segment.MatchString(d.Project) {
+		return invalid("invalid project ID")
+	}
 	if len(d.Actions) == 0 || len(d.Actions) > 1000 {
 		return invalid("expected 1 to 1000 actions")
 	}
@@ -108,11 +124,12 @@ func (d Definition) validate() error {
 			return err
 		}
 		switch a.Kind {
+		case "gate", "human":
 		case "input":
 			if a.Prompt != "" {
 				return invalid("input %q cannot have a prompt", a.ID)
 			}
-		case "gnosh":
+		case "gnosh", "planner":
 			if strings.TrimSpace(a.Prompt) == "" {
 				return invalid("action %q needs a prompt", a.ID)
 			}
@@ -156,7 +173,7 @@ func (d Definition) validate() error {
 }
 
 func (m Mission) definition() Definition {
-	d := Definition{Actions: make([]ActionSpec, len(m.Actions))}
+	d := Definition{Project: m.Project, Actions: make([]ActionSpec, len(m.Actions))}
 	for i, a := range m.Actions {
 		d.Actions[i] = a.ActionSpec
 	}

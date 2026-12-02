@@ -16,7 +16,7 @@ import (
 // order, each keeping a copy of the journal as journal.v<N>.bak before it
 // rewrites anything. A store newer than SchemaVersion is refused, never
 // rewritten. A store written before schema.json existed is version 1.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const schemaName = "schema.json"
 
@@ -27,9 +27,10 @@ type Migration struct {
 	Run  func(dir string) error
 }
 
-// Migrations are applied in order; each is tested in schema_test.go.
+// Migrations are applied in order under the project store lock.
 var Migrations = []Migration{
 	{From: 1, Name: "fold the simulator's attempt.json outputs into the journal and snapshots", Run: migrateAttemptFiles},
+	{From: 2, Name: "bind autopilot controls, goals and planner tasks to the project graph", Run: migrateAutopilot},
 }
 
 type schemaFile struct {
@@ -92,6 +93,9 @@ func migrate(dir string) error {
 		}
 		if err := backupJournal(dir, v); err != nil {
 			return fmt.Errorf("back up the journal before migration v%d: %w", v, err)
+		}
+		if err := recoverBeforeMigration(dir); err != nil {
+			return err
 		}
 		if err := m.Run(dir); err != nil {
 			return fmt.Errorf("migration v%d to v%d (%s): %w", v, v+1, m.Name, err)

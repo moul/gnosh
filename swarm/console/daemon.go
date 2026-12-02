@@ -90,7 +90,10 @@ func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&missions); err != nil {
 			return "", nil, err
 		}
-		events := projectDaemon(missions, meta)
+		events, err := appendAutopilot(r, client, projectDaemon(missions, meta))
+		if err != nil {
+			return "", nil, err
+		}
 		content, err := json.Marshal(events)
 		if err != nil {
 			return "", nil, err

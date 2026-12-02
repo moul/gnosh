@@ -7,11 +7,15 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 type Scheduler struct {
+	pollWork    bool // active sessions or outstanding retry timers; owned by Run
 	Store       *Store
 	Engine      Engine
+	Planner     autopilot.Planner
 	Workers     int
 	Poll        time.Duration
 	CallTimeout time.Duration
@@ -35,17 +39,25 @@ func (s *Scheduler) Notify() {
 func (s *Scheduler) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.Poll)
 	defer ticker.Stop()
+	run := true
 	for ctx.Err() == nil {
-		if err := s.step(ctx); err != nil {
-			return err
+		changed := s.Store.global.Changes()
+		if run {
+			if err := s.step(ctx); err != nil {
+				return err
+			}
 		}
 		if s.Insight != nil {
 			s.Insight.Beat(time.Now())
 		}
+		run = true
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			run = s.pollWork
+		case <-changed:
+		case <-s.Store.changed:
 		case <-s.Wake:
 		}
 	}
@@ -54,10 +66,15 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 type scheduled struct {
 	mission string
+	project string
 	action  Action
 }
 
 func (s *Scheduler) step(ctx context.Context) error {
+	if err := s.Store.replan(); err != nil {
+		return err
+	}
+	s.pollWork = false
 	missions, err := s.Store.List()
 	if err != nil {
 		return err
@@ -67,7 +84,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 	for _, m := range missions {
 		states := actionStates(m)
 		for _, a := range m.Actions {
-			item := scheduled{m.ID, a}
+			item := scheduled{m.ID, m.workspace(), a}
 			switch a.Status {
 			case Starting, Running:
 				active = append(active, item)
@@ -75,6 +92,9 @@ func (s *Scheduler) step(ctx context.Context) error {
 				canRun, bad := prerequisites(a, states)
 				if bad != "" {
 					_, err := s.Store.change(m.ID, a.ID, func(next *Action, v Mission) (bool, error) {
+						if next.Status != Pending {
+							return false, nil
+						}
 						next.Status = Blocked
 						next.Error = "prerequisite " + bad + " did not succeed"
 						next.Ended = v.Revision
@@ -83,8 +103,12 @@ func (s *Scheduler) step(ctx context.Context) error {
 					if err != nil {
 						return err
 					}
-				} else if canRun && a.Kind == "gnosh" && (a.NextAt == nil || !now.Before(*a.NextAt)) {
-					ready = append(ready, item)
+				} else if canRun && (a.Kind == "gnosh" || a.Kind == "planner") {
+					if a.NextAt != nil && now.Before(*a.NextAt) {
+						s.pollWork = true
+					} else {
+						ready = append(ready, item)
+					}
 				}
 			}
 		}
@@ -125,24 +149,16 @@ func (s *Scheduler) step(ctx context.Context) error {
 				worker = w
 			}
 		}
-		busy[worker] = true
-		_, err := s.Store.change(item.mission, item.action.ID, func(a *Action, m Mission) (bool, error) {
-			a.RunKey = newRunKey()
-			a.Started = m.Revision
-			a.Status = Starting
-			a.Attempt++
-			a.Worker = worker
-			a.StartedAt = &now
-			a.SessionID, a.Error, a.Outcome, a.NextAt, a.ExitCode, a.Output, a.Proof = "", "", "", nil, nil, nil, nil
-			a.EngineVersion, a.Model = "", ""
-			item.action = *a
-			return true, nil
-		})
+		claimed, err := s.Store.claim(&item, worker, now)
 		if err != nil {
 			return err
 		}
-		active = append(active, item)
+		if claimed {
+			busy[worker] = true
+			active = append(active, item)
+		}
 	}
+	s.pollWork = s.pollWork || len(active) > 0
 	// The engine may need time to accept a session. Independent branches
 	// can launch together, and no store lock spans an external process.
 	var wg sync.WaitGroup
@@ -169,14 +185,20 @@ func (s *Scheduler) step(ctx context.Context) error {
 
 func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 	a := item.action
-	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.mission), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID, Attempt: a.Attempt}
+	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.project), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID, Attempt: a.Attempt}
 	verb := "inspect"
 	if a.Status == Starting {
 		verb = "ensure"
 	}
 	call, cancel := context.WithTimeout(ctx, s.CallTimeout)
 	defer cancel()
-	report, callErr := s.Engine.Call(call, verb, job)
+	var report Report
+	var callErr error
+	if a.Kind == "planner" {
+		report, callErr = s.drivePlanner(call, item)
+	} else {
+		report, callErr = s.Engine.Call(call, verb, job)
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -214,6 +236,9 @@ func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 		}
 		if report.Model != "" {
 			next.Model = report.Model
+		}
+		if report.Status == Succeeded || report.Status == Failed {
+			next.Usage = report.Usage
 		}
 		switch report.Status {
 		case Succeeded:

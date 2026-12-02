@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 // Job.Key is allocated and fsynced before any engine call. Ensure must be
@@ -24,11 +26,12 @@ type Job struct {
 }
 
 type Report struct {
-	Key    string `json:"run_key"`
-	ID     string `json:"session_id"`
-	Status string `json:"status"`
-	Text   string `json:"text,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Usage  *autopilot.Usage `json:"usage,omitempty"` // final attempt totals on terminal reports
+	Key    string           `json:"run_key"`
+	ID     string           `json:"session_id"`
+	Status string           `json:"status"`
+	Text   string           `json:"text,omitempty"`
+	Error  string           `json:"error,omitempty"`
 	// Optional, on a terminal report: what the session produced, its exit
 	// code, and "cancelled" when it was stopped rather than failed.
 	Output   *Output `json:"output,omitempty"`
@@ -61,9 +64,21 @@ func (b *capped) Write(p []byte) (int, error) {
 }
 
 func (d Driver) Call(ctx context.Context, verb string, job Job) (Report, error) {
-	data, err := json.Marshal(job)
+	var r Report
+	err := d.invoke(ctx, verb, job, &r)
+	return r, err
+}
+
+func (d Driver) Plan(ctx context.Context, req autopilot.PlanRequest) (autopilot.Proposal, error) {
+	var p autopilot.Proposal
+	err := d.invoke(ctx, "plan", req, &p)
+	return p, err
+}
+
+func (d Driver) invoke(ctx context.Context, verb string, request, response any) error {
+	data, err := json.Marshal(request)
 	if err != nil {
-		return Report{}, err
+		return err
 	}
 	cmd := exec.CommandContext(ctx, d.Path, verb)
 	cmd.Stdin = bytes.NewReader(data)
@@ -71,16 +86,18 @@ func (d Driver) Call(ctx context.Context, verb string, job Job) (Report, error) 
 	cmd.Stdout = out
 	cmd.Stderr = diagnostic
 	if err := cmd.Run(); err != nil {
-		return Report{}, fmt.Errorf("driver %s: %w %s", verb, err, strings.TrimSpace(diagnostic.String()))
+		return fmt.Errorf("driver %s: %w %s", verb, err, strings.TrimSpace(diagnostic.String()))
 	}
-	var r Report
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-		return Report{}, fmt.Errorf("driver %s: %w", verb, err)
+	if err := json.Unmarshal(out.Bytes(), response); err != nil {
+		return fmt.Errorf("driver %s: %w", verb, err)
 	}
-	return r, nil
+	return nil
 }
 
 func (r Report) validate(job Job) error {
+	if r.Usage != nil && !r.Usage.Valid() {
+		return errors.New("invalid negative driver usage")
+	}
 	if r.Key != job.Key || r.ID == "" || (job.SessionID != "" && job.SessionID != r.ID) {
 		return errors.New("driver returned another run or session")
 	}

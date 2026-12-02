@@ -116,7 +116,7 @@ func ListProjects(root string) ([]Project, error) {
 
 // legacyNames are the entries of a store written before projects; they
 // move, as they are, into projects/demo.
-var legacyNames = []string{"settings.json", schemaName, journalName, "missions", "projects", "control"}
+var legacyNames = []string{"settings.json", schemaName, journalName, pendingCommit, "missions", "projects", "control"}
 
 // MigrateLegacy moves a single-project store found at root (one written
 // before projects existed, recognised by root/settings.json) into project
@@ -129,8 +129,14 @@ func MigrateLegacy(root string) (bool, error) {
 	if !exists(filepath.Join(root, "settings.json")) && !exists(staging) {
 		return false, nil
 	}
-	if exists(ProjectDir(root, DefaultProject)) && !exists(staging) {
+	if exists(filepath.Join(ProjectDir(root, DefaultProject), projectFile)) && !exists(staging) {
 		return false, errors.New("both a legacy store and a demo project exist; move one aside")
+	}
+	if v, _, err := ReadSchema(root); err != nil || v > SchemaVersion {
+		if err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("store schema v%d is newer than v%d", v, SchemaVersion)
 	}
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return false, err
@@ -156,14 +162,19 @@ func MigrateLegacy(root string) (bool, error) {
 	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o700); err != nil {
 		return false, err
 	}
+	if !exists(filepath.Join(staging, projectFile)) {
+		meta := Project{ID: DefaultProject, Title: LegacyTitle, Created: time.Now().UTC()}
+		if err := saveJSON(filepath.Join(staging, projectFile), meta); err != nil {
+			return false, err
+		}
+	}
 	if err := os.Rename(staging, ProjectDir(root, DefaultProject)); err != nil {
 		return false, err
 	}
 	if err := syncDir(filepath.Join(root, "projects")); err != nil {
 		return false, err
 	}
-	_, err := EnsureProject(root, DefaultProject, LegacyTitle)
-	return true, err
+	return true, nil
 }
 
 // SetEngine rewrites the engine id a closed store belongs to. The caller

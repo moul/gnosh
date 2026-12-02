@@ -57,7 +57,7 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 		}
 		state, at := s.StateAt(rev)
 		_, head := s.Journal(^uint64(0), "", 0)
-		write(w, 200, map[string]any{"rev": at, "head": head, "missions": state})
+		write(w, 200, map[string]any{"rev": at, "head": head, "missions": state, "autopilot": s.pilotAt(at)})
 	})
 	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		after, ok := uintParam(r, "after")

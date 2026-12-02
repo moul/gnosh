@@ -25,6 +25,7 @@ func run() error {
 	flag.StringVar(&cfg.State, "state", "", "private state directory (required)")
 	flag.StringVar(&cfg.Driver, "driver", "", "headless engine adapter executable (required)")
 	flag.StringVar(&cfg.EngineID, "engine-id", "", "stable backend/profile identity (required)")
+	flag.StringVar(&cfg.Planner, "planner", "", "optional local planner executable (default: built-in planner)")
 	flag.IntVar(&cfg.Workers, "workers", 2, "maximum concurrent engine sessions")
 	flag.DurationVar(&cfg.Poll, "poll", 500*time.Millisecond, "engine reconciliation interval")
 	flag.DurationVar(&cfg.CallTimeout, "driver-timeout", 20*time.Second, "timeout for one local driver call")

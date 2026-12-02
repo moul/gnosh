@@ -1,17 +1,22 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
@@ -30,12 +35,14 @@ type runtime struct {
 
 // projects hosts every project of a state directory.
 type projects struct {
-	cfg  Config
-	sock string
-	ctx  context.Context
-	fail chan error // a scheduler failed
-	mu   sync.Mutex
-	all  map[string]*runtime
+	global *swarm.GlobalAutopilot
+	ready  chan struct{}
+	cfg    Config
+	sock   string
+	ctx    context.Context
+	fail   chan error // a scheduler failed
+	mu     sync.RWMutex
+	all    map[string]*runtime
 }
 
 func resolve(driver string) (string, error) {
@@ -63,6 +70,10 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("project %s: %w", meta.ID, err)
 	}
+	if err := p.global.Attach(s); err != nil {
+		s.Close()
+		return nil, err
+	}
 	s.SetStamp(filepath.Base(path))
 	log := p.cfg.Log
 	project := meta.ID
@@ -89,9 +100,18 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 	})
 	insight := &swarm.Insight{Log: log, Socket: p.sock, Driver: path, Workers: p.cfg.Workers, Poll: p.cfg.Poll, StuckAfter: p.cfg.StuckAfter, Started: time.Now()}
 	sched := &swarm.Scheduler{Store: s, Engine: swarm.Driver{Path: path}, Workers: p.cfg.Workers, Poll: p.cfg.Poll, CallTimeout: p.cfg.CallTimeout, Wake: make(chan struct{}, 1), Insight: insight}
+	if p.cfg.Planner != "" {
+		sched.Planner = swarm.Driver{Path: p.cfg.Planner}.Plan
+	}
 	ctx, cancel := context.WithCancel(p.ctx)
-	rt := &runtime{meta: meta, store: s, api: swarm.API(s, sched.Notify, insight), driver: path, engine: engine, cancel: cancel, done: make(chan error, 1)}
+	rt := &runtime{meta: meta, store: s, api: swarm.UnixAPI(s, sched.Notify, insight), driver: path, engine: engine, cancel: cancel, done: make(chan error, 1)}
 	go func() {
+		select {
+		case <-ctx.Done():
+			rt.done <- nil
+			return
+		case <-p.ready:
+		}
 		err := sched.Run(ctx)
 		rt.done <- err
 		if err != nil {
@@ -317,7 +337,9 @@ func (p *projects) handler() http.Handler {
 		writeJSON(w, 200, p.info(next))
 	})
 	scoped := func(w http.ResponseWriter, r *http.Request, id, rest string) {
-		rt := p.get(id)
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		rt := p.all[id]
 		if rt == nil {
 			fail(w, fmt.Errorf("%w: no project %q", swarm.ErrMissing, id))
 			return
@@ -330,8 +352,95 @@ func (p *projects) handler() http.Handler {
 	mux.HandleFunc("/v1/p/{project}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		scoped(w, r, r.PathValue("project"), r.PathValue("rest"))
 	})
+	p.autopilotRoutes(mux, scoped)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		scoped(w, r, swarm.DefaultProject, strings.TrimPrefix(r.URL.Path, "/v1/"))
 	})
 	return mux
+}
+
+func (p *projects) globalStatus(w http.ResponseWriter) {
+	c := p.global.Status()
+	perProject := map[string]swarm.PilotStatus{}
+	waiting := []swarm.HumanItem{}
+	active, workers := 0, 0
+	for _, meta := range p.list() {
+		if rt := p.get(meta.ID); rt != nil {
+			status, err := rt.store.AutopilotStatus(p.cfg.Workers, autopilot.Scope{})
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			perProject[meta.ID] = status
+			active += status.Active
+			workers += status.Workers
+			waiting = append(waiting, status.Waiting...)
+		}
+	}
+	slices.SortStableFunc(waiting, func(a, b swarm.HumanItem) int { return a.Since.Compare(b.Since) })
+	writeJSON(w, 200, map[string]any{"scope": autopilot.Scope{}, "mode": c.Mode, "reason": c.Reason, "active": active, "max_workers": workers, "controls": map[string]autopilot.Control{"global": c}, "waiting_on_human": waiting, "projects": perProject})
+}
+
+// Unqualified commands control the whole daemon. A project in the original
+// socket payload selects the same handler as the explicit project URL.
+func (p *projects) autopilotRoutes(mux *http.ServeMux, scoped func(http.ResponseWriter, *http.Request, string, string)) {
+	status := func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("project")
+		if id == "" && r.URL.Query().Get("mission") == "" {
+			p.globalStatus(w)
+			return
+		}
+		if id == "" {
+			id = swarm.DefaultProject
+		}
+		scoped(w, r, id, "autopilot/status")
+	}
+	mux.HandleFunc("GET /v1/autopilot", status)
+	mux.HandleFunc("GET /v1/autopilot/status", status)
+	mux.HandleFunc("POST /v1/autopilot/{verb}", func(w http.ResponseWriter, r *http.Request) {
+		verb := r.PathValue("verb")
+		if verb == "limits" {
+			scoped(w, r, swarm.DefaultProject, "autopilot/limits")
+			return
+		}
+		var scope autopilot.Scope
+		if r.ContentLength != 0 {
+			typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || typ != "application/json" {
+				writeJSON(w, 415, map[string]string{"error": "expected application/json"})
+				return
+			}
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				writeJSON(w, 413, map[string]string{"error": err.Error()})
+				return
+			}
+			if !json.Valid(raw) {
+				fail(w, fmt.Errorf("%w: expected one JSON value", swarm.ErrInvalid))
+				return
+			}
+			d := json.NewDecoder(bytes.NewReader(raw))
+			if verb != "goals" {
+				d.DisallowUnknownFields()
+			}
+			if err := d.Decode(&scope); err != nil {
+				fail(w, fmt.Errorf("%w: %v", swarm.ErrInvalid, err))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if scope.Project != "" || scope.Mission != "" || verb == "goals" {
+			id := scope.Project
+			if id == "" {
+				id = swarm.DefaultProject
+			}
+			scoped(w, r, id, "autopilot/"+verb)
+			return
+		}
+		if err := p.global.Command(verb); err != nil {
+			fail(w, err)
+			return
+		}
+		p.globalStatus(w)
+	})
 }

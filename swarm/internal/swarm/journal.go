@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 // Journal entry kinds.
@@ -26,19 +28,32 @@ const (
 // strictly increasing; replaying the entries up to Rev gives the state of
 // every action at that revision.
 type JournalEntry struct {
-	Rev        uint64    `json:"rev"`
-	At         time.Time `json:"at"`
-	Kind       string    `json:"kind"`
-	Mission    string    `json:"mission"`
-	MissionRev uint64    `json:"mission_rev"`
-	Action     string    `json:"action,omitempty"`
-	From       string    `json:"from,omitempty"`
-	To         string    `json:"to,omitempty"`
-	Session    string    `json:"session,omitempty"`
-	RunKey     string    `json:"run_key,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	Result     string    `json:"result,omitempty"`
-	Actions    []string  `json:"actions,omitempty"` // on creation: every action, pending
+	Schema        int      `json:"schema,omitempty"`         // daemon-wide journal layout; project stores have schema.json
+	Dependencies  []string `json:"dependencies,omitempty"`   // graph edges installed with this node
+	DaemonControl bool     `json:"daemon_control,omitempty"` // pre-project global command, imported at startup
+
+	Requires []autopilot.Requirement `json:"requires,omitempty"`
+	Graph    []ActionSpec            `json:"todos,omitempty"` // new or revised graph definitions
+	autopilot.Origin
+	Nodes      []autopilot.Node   `json:"nodes,omitempty"`
+	Control    *autopilot.Control `json:"control,omitempty"`
+	Limits     *autopilot.Limits  `json:"limits,omitempty"`
+	Goal       *autopilot.Goal    `json:"goal,omitempty"` // read only by the schema v3 migration
+	Project    string             `json:"project,omitempty"`
+	Usage      *autopilot.Usage   `json:"usage,omitempty"`
+	Rev        uint64             `json:"rev"`
+	At         time.Time          `json:"at"`
+	Kind       string             `json:"kind"`
+	Mission    string             `json:"mission"`
+	MissionRev uint64             `json:"mission_rev"`
+	Action     string             `json:"action,omitempty"`
+	From       string             `json:"from,omitempty"`
+	To         string             `json:"to,omitempty"`
+	Session    string             `json:"session,omitempty"`
+	RunKey     string             `json:"run_key,omitempty"`
+	Error      string             `json:"error,omitempty"`
+	Result     string             `json:"result,omitempty"`
+	Actions    []string           `json:"actions,omitempty"` // on creation: every action, pending
 	// Execution, on action entries; absent in journals written before.
 	Attempt  int        `json:"attempt,omitempty"`
 	Worker   string     `json:"worker,omitempty"`
@@ -93,6 +108,9 @@ func loadJournal(path string) (entries []JournalEntry, torn bool, err error) {
 		if json.Unmarshal(line, &e) != nil || e.Rev != uint64(len(entries))+1 {
 			torn = true
 			break
+		}
+		if e.Schema > SchemaVersion {
+			return nil, false, fmt.Errorf("journal schema v%d is newer than v%d", e.Schema, SchemaVersion)
 		}
 		entries = append(entries, e)
 		good += int64(len(line))
@@ -162,44 +180,73 @@ func diff(old *Mission, next Mission) []JournalEntry {
 // appendJournal writes entries durably, assigning their revisions. The
 // caller holds s.mu.
 func (s *Store) appendJournal(entries []JournalEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	var buf bytes.Buffer
-	now := s.now().UTC()
+	s.stampEvents(entries, s.now().UTC())
+	return s.appendStamped(entries)
+}
+
+func (s *Store) stampEvents(entries []JournalEntry, now time.Time) {
 	for i := range entries {
-		entries[i].Rev = uint64(len(s.journal)) + uint64(i) + 1
+		entries[i].Rev = uint64(len(s.journal) + i + 1)
 		if entries[i].At.IsZero() {
 			entries[i].At = now
 		}
-		s.stamp.apply(&entries[i])
-		b, err := json.Marshal(entries[i])
-		if err != nil {
-			return err
+		e := &entries[i]
+		e.Project = s.projectID
+		s.stamp.apply(e)
+		last := s.pilot.Last[autopilot.Todo(e.Mission, e.Action)]
+		if last == 0 {
+			last = uint64(len(s.journal) + 1)
 		}
-		buf.Write(b)
-		buf.WriteByte('\n')
+		e.SetOrigin(last)
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, journalName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return err
+}
+
+// SetOrigin fills provenance for an event without a more specific cause.
+// previous is the last known revision of its todo, or its creation revision.
+func (e *JournalEntry) SetOrigin(previous uint64) {
+	if e.CausedBy != nil {
+		return
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		f.Close()
-		return err
+	switch {
+	case e.Kind == JournalCreated || e.Kind == JournalImported:
+		e.Origin = autopilot.MissionOrigin(e.Rev)
+	case e.To == Starting:
+		e.Origin = autopilot.Because(autopilot.Todo(e.Mission, e.Action), previous, "The todo was ready for dispatch.")
+	case e.RunKey != "" && e.Action != "":
+		e.Origin = autopilot.Because(autopilot.Attempt(e.RunKey), previous, "Driver reported "+e.To+".")
+	case e.Action != "":
+		e.Origin = autopilot.Because(autopilot.Todo(e.Mission, e.Action), previous, "Todo transition: "+e.Kind+".")
+	case e.Control != nil:
+		e.Origin = autopilot.Because("operator", e.Rev, e.Control.Reason)
+	case e.Kind == JournalNodeAdded:
+		e.Origin = autopilot.Because("operator", e.Rev, "Operator added "+e.Title+".")
+	default:
+		e.Origin = autopilot.Because("operator", e.Rev, "Operator recorded "+e.Kind+".")
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+}
+
+func (s *Store) appendStamped(entries []JournalEntry) error {
+	if len(entries) == 0 {
+		return nil
 	}
-	if err := f.Close(); err != nil {
+	if err := appendEntries(filepath.Join(s.dir, journalName), entries, len(s.journal) == 0); err != nil {
 		return err
 	}
 	s.journal = append(s.journal, entries...)
 	for _, e := range entries {
+		s.foldEvent(e)
 		s.series.observe(e, s.journal)
 		if s.observe != nil {
 			s.observe(e)
+		}
+	}
+	for _, e := range entries {
+		if e.Kind != JournalError {
+			select {
+			case s.changed <- struct{}{}:
+			default:
+			}
+			break
 		}
 	}
 	return nil
@@ -207,10 +254,14 @@ func (s *Store) appendJournal(entries []JournalEntry) error {
 
 // ActionState is one action replayed from the journal.
 type ActionState struct {
-	Status  string `json:"status"`
-	Session string `json:"session,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Result  string `json:"result,omitempty"`
+	Kind         string     `json:"kind,omitempty"`
+	DependsOn    []string   `json:"depends_on,omitempty"`
+	Prompt       string     `json:"prompt,omitempty"`
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	Status       string     `json:"status"`
+	Session      string     `json:"session,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	Result       string     `json:"result,omitempty"`
 }
 
 // MissionState is one mission replayed from the journal.
@@ -227,8 +278,8 @@ func Replay(entries []JournalEntry, rev uint64) map[string]*MissionState {
 		if e.Rev > rev {
 			break
 		}
-		if e.Mission == "" {
-			continue // a graph entry
+		if e.Mission == "" || e.MissionRev == 0 {
+			continue
 		}
 		m := out[e.Mission]
 		if m == nil {
@@ -241,14 +292,34 @@ func Replay(entries []JournalEntry, rev uint64) map[string]*MissionState {
 				m.Actions[id] = ActionState{Status: Pending}
 			}
 		}
+		for _, spec := range e.Graph {
+			a := m.Actions[spec.ID]
+			a.Kind, a.DependsOn, a.Prompt = spec.Kind, spec.DependsOn, spec.Prompt
+			if a.Status == "" {
+				a.Status = Pending
+			}
+			m.Actions[spec.ID] = a
+		}
 		if e.Action == "" {
 			continue
 		}
 		a := m.Actions[e.Action]
-		a.Status, a.Session, a.Error = e.To, e.Session, e.Error
-		if e.Result != "" {
-			a.Result = e.Result
+		switch e.Kind {
+		case "human.waiting":
+			at := e.At
+			a.WaitingSince = &at
+			m.Actions[e.Action] = a
+			continue
+		case "gate.rejected", "gate.approved", "human.done":
+			a.WaitingSince = nil
+			m.Actions[e.Action] = a
+			continue
+		case JournalStatus, JournalError:
+		default:
+			continue
 		}
+		a.Status, a.Session, a.Error = e.To, e.Session, e.Error
+		a.Result = e.Result
 		m.Actions[e.Action] = a
 	}
 	return out
@@ -340,8 +411,48 @@ func (s *Store) importMissions(journaled map[string]bool) error {
 			if a.Proof != nil && a.Status == Succeeded {
 				e.Result = a.Proof.Text
 			}
+			// A pre-journal snapshot can only witness its last attempt.
+			if a.RunKey != "" && a.Status != Starting {
+				start := JournalEntry{Kind: JournalStatus, Mission: id, MissionRev: m.Revision, Project: s.projectID, Action: a.ID, To: Starting, RunKey: a.RunKey, Attempt: a.Attempt, Worker: a.Worker}
+				entries = append(entries, start)
+				e.From = Starting
+			}
+			e.Attempt, e.Worker, e.Usage = a.Attempt, a.Worker, a.Usage
 			entries = append(entries, e)
 		}
 	}
 	return s.appendJournal(entries)
+}
+
+func appendEntries(path string, entries []JournalEntry, first bool) error {
+	var buf bytes.Buffer
+	for i := range entries {
+		b, err := json.Marshal(entries[i])
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if first {
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

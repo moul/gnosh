@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
 
 // ---------------------------------------------------------------- retry policy
@@ -136,24 +138,26 @@ func bounded(o *Output, text string) *Output {
 
 // Attempt is one run of a todo, replayed from the journal.
 type Attempt struct {
-	Mission   string     `json:"mission"`
-	Action    string     `json:"action"`
-	N         int        `json:"n"`
-	RunKey    string     `json:"run_key"`
-	Session   string     `json:"session,omitempty"`
-	Worker    string     `json:"worker,omitempty"`
-	StartRev  uint64     `json:"start_rev"`
-	EndRev    uint64     `json:"end_rev,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
-	Duration  float64    `json:"duration_seconds"`
-	Outcome   string     `json:"outcome"`
-	Error     string     `json:"error,omitempty"`
-	ExitCode  *int       `json:"exit_code,omitempty"`
-	Output    *Output    `json:"output,omitempty"`
-	Retried   bool       `json:"retried,omitempty"`
-	NextAt    *time.Time `json:"next_attempt_at,omitempty"`
-	Errors    int        `json:"driver_errors,omitempty"` // driver errors while it ran, each retried at the next poll
+	autopilot.Origin
+	Usage     *autopilot.Usage `json:"usage,omitempty"`
+	Mission   string           `json:"mission"`
+	Action    string           `json:"action"`
+	N         int              `json:"n"`
+	RunKey    string           `json:"run_key"`
+	Session   string           `json:"session,omitempty"`
+	Worker    string           `json:"worker,omitempty"`
+	StartRev  uint64           `json:"start_rev"`
+	EndRev    uint64           `json:"end_rev,omitempty"`
+	StartedAt time.Time        `json:"started_at"`
+	EndedAt   *time.Time       `json:"ended_at,omitempty"`
+	Duration  float64          `json:"duration_seconds"`
+	Outcome   string           `json:"outcome"`
+	Error     string           `json:"error,omitempty"`
+	ExitCode  *int             `json:"exit_code,omitempty"`
+	Output    *Output          `json:"output,omitempty"`
+	Retried   bool             `json:"retried,omitempty"`
+	NextAt    *time.Time       `json:"next_attempt_at,omitempty"`
+	Errors    int              `json:"driver_errors,omitempty"` // driver errors while it ran, each retried at the next poll
 	// Version stamp: the swarm build, driver and engine that ran it, and
 	// the engine version and model it reported.
 	Build         string `json:"build,omitempty"`
@@ -167,7 +171,7 @@ type Attempt struct {
 type AttemptFilter struct {
 	Mission, Action, Session, Worker string
 	Build, Model                     string // Unstamped matches attempts recorded before stamps
-	Limit                            int // the most recent; 0: all
+	Limit                            int    // the most recent; 0: all
 }
 
 func terminalOutcome(e JournalEntry) string {
@@ -204,10 +208,16 @@ func replayAttempts(entries []JournalEntry, now time.Time) []Attempt {
 			if n == 0 {
 				n = counts[key]
 			}
-			out = append(out, Attempt{Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: OutcomeRunning, Build: e.Build, Driver: e.Driver, Engine: e.Engine})
+			out = append(out, Attempt{Origin: attemptOrigin(e), Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: OutcomeRunning, Build: e.Build, Driver: e.Driver, Engine: e.Engine, EngineVersion: e.EngineVersion, Model: e.Model})
 			open[key] = len(out) - 1
 		case e.To == Running:
 			out[i].Session = e.Session
+			if e.EngineVersion != "" {
+				out[i].EngineVersion = e.EngineVersion
+			}
+			if e.Model != "" {
+				out[i].Model = e.Model
+			}
 			if e.Worker != "" {
 				out[i].Worker = e.Worker
 			}
@@ -215,7 +225,7 @@ func replayAttempts(entries []JournalEntry, now time.Time) []Attempt {
 			a := &out[i]
 			at := e.At
 			a.EndedAt, a.EndRev, a.Outcome = &at, e.Rev, terminalOutcome(e)
-			a.Error, a.ExitCode, a.Output = e.Error, e.ExitCode, e.Output
+			a.Error, a.ExitCode, a.Output, a.Usage = e.Error, e.ExitCode, e.Output, e.Usage
 			if e.EngineVersion != "" {
 				a.EngineVersion = e.EngineVersion
 			}

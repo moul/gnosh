@@ -229,10 +229,20 @@ func Backfill(dir, engine string, seed int64, now time.Time) (int, error) {
 	}
 	w := bufio.NewWriter(f)
 	revs := map[string]uint64{}
+	lastTodo := map[string]uint64{}
 	for i, p := range events {
 		e := p.e
 		revs[e.Mission]++
 		e.Rev, e.At, e.MissionRev = uint64(i+1), p.at.UTC(), revs[e.Mission]
+		e.Project = swarm.DefaultProject
+		for _, id := range e.Actions {
+			lastTodo[e.Mission+"/"+id] = e.Rev
+		}
+		todo := e.Mission + "/" + e.Action
+		e.SetOrigin(lastTodo[todo])
+		if e.Action != "" {
+			lastTodo[todo] = e.Rev
+		}
 		// The first half of the week ran on the previous release, so the
 		// metrics compare two versions from the start.
 		e.Build, e.Driver, e.Engine = swarm.Build(), "swarm-console", engine

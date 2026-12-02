@@ -26,7 +26,7 @@ const graphUsage = `Project and graph commands (over -socket; -project ID, defau
   swarmctl -socket S project set-driver ID (-driver EXEC -engine-id ID | -driver default)
   swarmctl -socket S -project P note ID -title T [-body B] [-state todo|done] [-author A] [-link L]... [-at RFC3339]
   swarmctl -socket S -project P state ID todo|done [-at RFC3339]
-  swarmctl -socket S -project P goal ID -title T [-body B] [-depends A,B] [-at RFC3339]
+  swarmctl -socket S -project P goal ID -title T [-body B] [-depends A,B] [-requires JSON_ARRAY] [-at RFC3339]
   swarmctl -socket S -project P edge FROM TO [-remove] [-at RFC3339]      (FROM depends on TO)
   swarmctl -socket S -project P score GOAL VALUE [-metric M] [-version V] [-at RFC3339]
   swarmctl -socket S -project P mission ID < definition.json
@@ -161,6 +161,10 @@ func runGraph(ctx context.Context, socket, project string, args []string, input 
 		state := fs.String("state", "", "note: todo or done")
 		author := fs.String("author", "", "who wrote or did it")
 		depends := fs.String("depends", "", "comma-separated ids this node depends on")
+		var requires string
+		if args[0] == "goal" {
+			fs.StringVar(&requires, "requires", "", "ordered mission requirements as a JSON array")
+		}
 		var ls links
 		fs.Var(&ls, "link", "a link (repeatable)")
 		at := atFlag(fs)
@@ -182,17 +186,22 @@ func runGraph(ctx context.Context, socket, project string, args []string, input 
 		if t != nil {
 			spec["at"] = t
 		}
-		if err := c.call(ctx, "PUT", c.base+"/nodes/"+url.PathEscape(pos[0]), spec, out); err != nil {
-			return err
-		}
-		for _, d := range strings.Split(*depends, ",") {
-			if d = strings.TrimSpace(d); d != "" {
-				if err := c.call(ctx, "PUT", c.base+"/edges", map[string]any{"from": pos[0], "to": d, "at": t}, out); err != nil {
-					return err
-				}
+		var deps []string
+		for _, id := range strings.Split(*depends, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				deps = append(deps, id)
 			}
 		}
-		return nil
+		if len(deps) > 0 {
+			spec["depends_on"] = deps
+		}
+		if requires != "" {
+			if !json.Valid([]byte(requires)) {
+				return errors.New("-requires: expected a JSON array of mission requirements")
+			}
+			spec["requires"] = json.RawMessage(requires)
+		}
+		return c.call(ctx, "PUT", c.base+"/nodes/"+url.PathEscape(pos[0]), spec, out)
 	case "state":
 		at := atFlag(fs)
 		pos, err := parseInterleaved(fs, args[1:])

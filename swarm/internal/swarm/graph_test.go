@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 )
 
@@ -144,7 +145,10 @@ func TestGoalStateDerivation(t *testing.T) {
 func TestGraphReplayAtIndex(t *testing.T) {
 	s := openTemp(t)
 	steps := []func() error{
-		func() error { _, _, err := s.PutNode("a", NodeSpec{Kind: KindNote, Title: "A", State: NodeDone}); return err },
+		func() error {
+			_, _, err := s.PutNode("a", NodeSpec{Kind: KindNote, Title: "A", State: NodeDone})
+			return err
+		},
 		func() error { _, _, err := s.PutNode("b", NodeSpec{Kind: KindGoal, Title: "B"}); return err },
 		func() error { _, err := s.Edge("b", "a", false, nil); return err },
 		func() error { _, err := s.Score("b", 0.5, "ratio", "v1", nil); return err },
@@ -375,4 +379,54 @@ func writeLegacyStore(t *testing.T, dir string) {
 		{"n": 1, "outcome": "succeeded", "exit_code": 0, "output": "all done", "tools": []map[string]any{
 			{"tool": "read", "input": "a.md", "output": "40 lines", "duration_ms": 10, "ok": true},
 			{"tool": "bash", "input": "go test", "output": "ok", "duration_ms": 20, "ok": true}}}}})
+}
+
+func TestPlannerFollowsCurrentGraphDependencies(t *testing.T) {
+	r := newPilotRig(t, 1, nil)
+	if _, _, err := r.PutNode("brief", NodeSpec{Kind: KindNote, Title: "Review brief"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.PutNode("ready", NodeSpec{Kind: KindGoal, Title: "Ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Edge("ready", "brief", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.PutNode("ship", NodeSpec{Kind: KindGoal, Title: "Ship", Body: "Release notes"}); err != nil {
+		t.Fatal(err)
+	}
+	goal := autopilot.Goal{ID: "ship", Title: "Ship", DependsOn: []string{"ready"}, Requires: []autopilot.Requirement{{Mission: "build", Objective: "Build"}, {Mission: "verify", Objective: "Verify"}}}
+	if _, err := r.submitGoal(goal); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(t)
+	if missions, _ := r.List(); len(missions) != 0 {
+		t.Fatal("planner bypassed note prerequisite", missions)
+	}
+	if _, err := r.SetNodeState("brief", NodeDone, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Queue a planning mission, then change the graph before its worker claim.
+	if err := r.replan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetNodeState("brief", NodeTodo, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(t)
+	if runs, _ := r.Attempts(AttemptFilter{}); len(runs) != 0 {
+		t.Fatal("queued plan bypassed reopened note", runs)
+	}
+	if _, err := r.SetNodeState("brief", NodeDone, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.scheduler.Engine = immediateEngine{}
+	for range 5 {
+		r.tick(t)
+	}
+	graph := r.Graph(0)
+	n, ok := graph.Node("ship")
+	if !ok || n.State != NodeDone || n.Body != "Release notes" || len(n.Requires) != 2 {
+		t.Fatal(n)
+	}
 }
