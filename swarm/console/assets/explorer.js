@@ -91,16 +91,18 @@ function arrowDef(prefix){
   return `<defs><marker id="${prefix}-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L6 3L0 6" fill="var(--wire)"/></marker></defs>`;
 }
 const labelMeasure=document.createElement("canvas").getContext("2d");
-function fitLabel(value,width,font){
+function fitLabel(value,width,font,{keepTail=false}={}){
   const text=String(value||"");
   labelMeasure.font=font;
   if(labelMeasure.measureText(text).width<=width)return text;
-  let lo=0,hi=text.length;
+  const chars=Array.from(text);
+  const clipped=n=>keepTail?"…"+chars.slice(chars.length-n).join(""):chars.slice(0,n).join("")+"…";
+  let lo=0,hi=chars.length;
   while(lo<hi){
     const mid=Math.ceil((lo+hi)/2);
-    if(labelMeasure.measureText(text.slice(0,mid)+"…").width<=width)lo=mid;else hi=mid-1;
+    if(labelMeasure.measureText(clipped(mid)).width<=width)lo=mid;else hi=mid-1;
   }
-  return text.slice(0,lo)+"…";
+  return clipped(lo);
 }
 function nodeDrawing(n,layout,mini,selected,href=n.href){
   const {x,y}=layout.pos.get(n.href),{width,height}=layout;

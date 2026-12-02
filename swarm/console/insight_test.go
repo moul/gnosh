@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
@@ -25,14 +26,22 @@ func route(t *testing.T, h http.Handler, path string) (int, map[string]json.RawM
 func TestPublicNoteText(t *testing.T) {
 	authority := net.JoinHostPort(net.IPv6loopback.String(), "8080")
 	link := "https://" + authority + "/report?item=2#result"
+	host := strings.Join([]string{"service", "example", "invalid"}, ".")
 	for _, tc := range []struct{ name, input, want string }{
 		{"plain", "Plan #12 for the next run.", "Plan #12 for the next run."},
 		{"url", "Read " + link + ".", "Read [link]."},
 		{"relative scheme", "See //" + authority + "/proof", "See [link]"},
 		{"bare address", "See " + net.IPv4(192, 0, 2, 1).String() + ":8080/proof", "See [link]"},
+		{"bare host", "See (" + host + "), then " + host + ".", "See ([link]), then [link]."},
+		{"bare host with path", "See [report](sub." + host + ":8080/report?q=1#item).", "See [report]([link])."},
 		{"markdown", "See [report](" + link + ").", "See [report]([link])."},
 		{"url with reference and handle", "See HTTPS://" + authority + "/@review-bot/group/repo#12", "See [link]"},
 		{"reference", "(group/sub/repo.v2#123), then group/repo#4", "([ref]), then [ref]"},
+		{"ownerless reference", "Follow tool-kit_2#123, then repo#4.", "Follow [ref], then [ref]."},
+		{"repository", "(group/tool-kit), group_2/repo.", "([repo]), [repo]."},
+		{"paths", "src/main.go docs/sub/page.md ./group/tool /group/tool ../group/tool", "src/main.go docs/sub/page.md ./group/tool /group/tool ../group/tool"},
+		{"source in a path", "#/timeline/d-20000101-abc123", "#/timeline/[source]"},
+		{"fractions", "1/2 or 10/20", "1/2 or 10/20"},
 		{"handles", "Ask @review-bot or @build.bot.", "Ask [author] or [author]."},
 		{"mixed", "@review-bot linked group/repo#3\n" + link, "[author] linked [ref]\n[link]"},
 		{"dispatch", "See d-20000101-abc123 and dispatch:sample", "See [source] and [source]"},

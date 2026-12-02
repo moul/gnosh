@@ -343,16 +343,22 @@ async function checkGroupedProgramme(page,demo){
     const put=(route,body)=>socketRequest(socket,"PUT",prefix+route,body);
     const post=(route,body)=>socketRequest(socket,"POST",prefix+route,body);
     const external=new URL("/source-record",root).href;
-    const refs=["group/repo#123","@author-handle","d-20000101-abc123",external];
-    const noteTitle="Collected evidence "+refs.join(" "),publicTitle="Collected evidence [ref] [author] [source] [link]";
+    const refs=["group/repo#123","@author-handle","d-20000101-abc123",external,["build","example","invalid"].join("."),"tool-kit#42","group/widgets"];
+    const noteTitle="Collected evidence "+refs.join(" "),publicTitle="Collected evidence [ref] [author] [source] [link] [link] [ref] [repo]";
     const body="See "+external+" for "+refs[0]+" from "+refs[1]+".",publicBody="See [link] for [ref] from [author].";
-    await put("/nodes/"+refs[2],{kind:"note",title:noteTitle,body,author:refs[1],links:[...refs,"#/timeline/1"]});
+    await put("/nodes/"+refs[2],{kind:"note",title:noteTitle,body,author:refs[1],links:[...refs,"#/timeline/"+refs[2],"#/timeline/1"]});
     await put("/missions/measure",{actions:[{id:"inspection",kind:"input"}]});
     await put("/nodes/quality",{kind:"goal",title:"Quality",depends_on:["measure",refs[2]]});
     await post("/autopilot/limits",{per_day:{tokens:10000},per_mission:{tokens:2500}});
     const at="2026-01-01T10:00:00Z";
-    const longVersion="swarm-gnosh "+"e22f".repeat(10);
-    for(const [version,value] of [["v1",1],[longVersion,2],["v1",3]])await post("/goals/quality/scores",{version,value,at});
+    const versionPrefix="swarm-gnosh "+"e22f".repeat(8);
+    const versions=[
+      {version:"v1",label:/^v1$/},
+      {version:versionPrefix+"e22fea4",label:/^….*e22fea4$/},
+      {version:versionPrefix+"e22fea5",label:/^….*e22fea5$/}
+    ];
+    for(const [i,{version}] of versions.entries())await post("/goals/quality/scores",{version,value:i+1,at});
+    await post("/goals/quality/scores",{version:"v1",value:4,at});
     const field=root+"/p/field/#/";
     await page.goto(field+"overview");
     await visible(page.getByText("0 / 10,000",{exact:true}));
@@ -381,11 +387,11 @@ async function checkGroupedProgramme(page,demo){
       dots:[...svg.querySelectorAll("circle")].map(e=>e.getAttribute("cx"))
     }));
     assert.ok(slots.inside,"Score labels outside the viewBox");
-    assert.deepEqual(slots.labels.map(l=>l[2]),["v1",longVersion]);
-    assert.equal(slots.labels[0][0],"v1");
-    assert.match(slots.labels[1][0],/…$/);
-    assert.notEqual(slots.labels[0][1],slots.labels[1][1]);
-    assert.deepEqual(slots.dots,[slots.labels[0][1],slots.labels[1][1],slots.labels[0][1]]);
+    assert.deepEqual(slots.labels.map(l=>l[2]),versions.map(v=>v.version));
+    versions.forEach(({label},i)=>assert.match(slots.labels[i][0],label));
+    const centers=slots.labels.map(l=>l[1]);
+    assert.equal(new Set(centers).size,versions.length);
+    assert.deepEqual(slots.dots,[...centers,centers[0]]);
     for(const route of ["graph","notes","history"]){
       const response=await page.request.get(root+"/console/v1/p/field/"+route);
       assert.ok(response.ok());

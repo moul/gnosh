@@ -108,16 +108,22 @@ func insightRoutes(mux *http.ServeMux, cfg Config, access accessPolicy) {
 
 // Notes can cite an external source both in metadata and inline in their title
 // or body. Project the same public text into the graph, its replay and history.
-const noteURLPrefix = `(?:(?:[a-z][a-z0-9+.-]*:)?//|\bwww\.|\b(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::[0-9]+)?/)`
+const noteURLPrefix = `(?:[a-z][a-z0-9+.-]*:)?//`
+const noteURLTail = `[^\s<>"'\x60]*`
+const noteHost = `\bwww\.` + noteURLTail + `|\b(?:[a-z0-9-]+\.)+(?:` +
+	`[a-z0-9-]+(?::[0-9]+)?/` + noteURLTail + `|[a-z]{2,}\b(?::[0-9]+)?(?:[?#]` + noteURLTail + `)?)`
+const noteMail = `(?:mailto:)?[\w.%+-]+@[\w.-]+`
+const noteRefs = `(?:[\w.-]+/)+[\w.-]+#[0-9]+|[\w-]+#[0-9]+|@[\w-]+(?:\.[\w-]+)*|` +
+	`\bd-[0-9]{8}-[a-z0-9]+\b|\bdispatch[-:/][\w.-]+`
 
-var startsNoteURL = regexp.MustCompile(`(?i)^` + noteURLPrefix)
-var noteSource = regexp.MustCompile(`(?i)` + noteURLPrefix + `[^\s<>"'\x60]*|` +
-	`(?:mailto:)?[\w.%+-]+@[\w.-]+|(?:[\w.-]+/)+[\w.-]+#[0-9]+|@[\w-]+(?:\.[\w-]+)*|` +
-	`\bd-[0-9]{8}-[a-z0-9]+\b|\bdispatch[-:/][\w.-]+`)
+var noteCitation = regexp.MustCompile(`(?i)` + noteMail + `|` + noteRefs)
+var noteSource = regexp.MustCompile(`(?i)(` + noteURLPrefix + noteURLTail + `)|` + noteMail + `|(` + noteHost + `)|` + noteRefs + `|([\w-]+/[\w-]+)`)
+var notePathSuffix = regexp.MustCompile(`^(?:/|\.[\w-])`)
+var noteFraction = regexp.MustCompile(`^[0-9]+/[0-9]+$`)
 var consoleNoteLink = regexp.MustCompile(`^(?:/p/[a-zA-Z0-9._-]+/|/)?#/`)
 
 func publicNoteID(id string) string {
-	if noteSource.MatchString(id) {
+	if publicNoteText(id) != id {
 		// The prefix cannot collide with a daemon node ID. Keep all its
 		// incoming edges and historical references joined across responses.
 		sum := sha256.Sum256([]byte(id))
@@ -127,15 +133,47 @@ func publicNoteID(id string) string {
 }
 
 func publicNoteText(text string) string {
-	return noteSource.ReplaceAllStringFunc(text, func(source string) string {
-		switch {
-		case startsNoteURL.MatchString(source):
+	var out strings.Builder
+	last := 0
+	for _, m := range noteSource.FindAllStringSubmatchIndex(text, -1) {
+		start, end := m[0], m[1]
+		source := text[start:end]
+		explicitURL, host, repo := m[2] >= 0, m[4] >= 0, m[6] >= 0
+		// A bare host or slug must stand on its own, outside a file path.
+		if host || repo {
+			inPath := start > 0 && (text[start-1] == '/' || text[start-1] == '.')
+			if inPath || notePathSuffix.MatchString(text[end:]) {
+				continue
+			}
+			if repo && noteFraction.MatchString(source) {
+				continue
+			}
+		} else if !explicitURL {
+			// Leave citations intact here so dotted handles and qualified issue
+			// references take precedence over a host or slug inside them.
+			continue
+		}
+		out.WriteString(text[last:start])
+		if repo {
+			out.WriteString("[repo]")
+		} else {
 			// Keep sentence punctuation and the closing delimiter of a Markdown link.
 			link := strings.TrimRight(source, ".,;:!?")
 			if strings.HasSuffix(link, ")") && strings.Count(link, ")") > strings.Count(link, "(") {
 				link = link[:len(link)-1]
 			}
-			return "[link]" + source[len(link):]
+			out.WriteString("[link]")
+			out.WriteString(source[len(link):])
+		}
+		last = end
+	}
+	if last > 0 {
+		out.WriteString(text[last:])
+		text = out.String()
+	}
+	// A preserved file path may itself contain a citation.
+	return noteCitation.ReplaceAllStringFunc(text, func(source string) string {
+		switch {
 		case strings.HasPrefix(source, "@"):
 			return "[author]"
 		case strings.Contains(source, "#"):
@@ -150,7 +188,7 @@ func publicNote(n *swarm.GraphNode) {
 	n.ID = publicNoteID(n.ID)
 	n.Title, n.Body, n.Why = publicNoteText(n.Title), publicNoteText(n.Body), publicNoteText(n.Why)
 	n.Author = ""
-	n.Links = slices.DeleteFunc(n.Links, func(link string) bool { return !consoleNoteLink.MatchString(link) || noteSource.MatchString(link) })
+	n.Links = slices.DeleteFunc(n.Links, func(link string) bool { return !consoleNoteLink.MatchString(link) || publicNoteText(link) != link })
 	if n.CausedBy != nil {
 		n.CausedBy.Node = publicNoteID(n.CausedBy.Node)
 	}

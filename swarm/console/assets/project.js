@@ -67,7 +67,7 @@ function scoreChart(scores){
   const Y=v=>H-P-(v-y0)/(y1-y0||1)*(H-2*P);
   const latest=new Map(scores.map(s=>[s.version,s.value]));
   const line=vers.map((v,i)=>`${i?"L":"M"}${X(v)} ${Y(latest.get(v))}`).join("");
-  const labels=vers.map(v=>`<g><title>${esc(v)}</title><text class="s" text-anchor="middle" x="${X(v)}" y="${H-8}">${esc(fitLabel(v,step-12,"11px Inter, Arial, sans-serif"))}</text></g>`).join("");
+  const labels=vers.map(v=>`<g><title>${esc(v)}</title><text class="s" text-anchor="middle" x="${X(v)}" y="${H-8}">${esc(fitLabel(v,step-12,"11px Inter, Arial, sans-serif",{keepTail:true}))}</text></g>`).join("");
   const dots=scores.map(s=>`<circle cx="${X(s.version)}" cy="${Y(s.value)}" r="4" fill="${color(s.version)}"><title>${esc(`${s.value}${s.metric?" "+s.metric:""} by ${s.version} at ${stamp(s.at)}`)}</title></circle>`).join("");
   const by=vers.map(v=>{const pts=scores.filter(s=>s.version===v),mean=pts.reduce((a,s)=>a+s.value,0)/pts.length;return `<tr><td><span class="ver-dot" style="background:${color(v)}"></span><a href="${esc(hash("versions",v))}"><code>${esc(v)}</code></a></td><td>${pts.length}</td><td>${mean.toFixed(3)}</td><td>${pts[pts.length-1].value}</td></tr>`}).join("");
   return `<div class="score-plot"><svg class="score-chart" style="min-width:${slot*vers.length}px" viewBox="-8 -8 ${W+16} ${H+16}" role="img" aria-label="Goal scores by version"><line class="axis" x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}"/><text class="s" x="${P}" y="${P-10}">${esc(String(y1))}</text>${labels}<path class="score-line" d="${line}"/>${dots}</svg></div><table class="data"><thead><tr><th>Version</th><th>Scores</th><th>Mean</th><th>Latest</th></tr></thead><tbody>${by}</tbody></table>`;
