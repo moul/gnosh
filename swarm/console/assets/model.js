@@ -2,8 +2,8 @@
 
 const protocol = "swarm-console/1";
 const states = {
-  open: "À faire", active: "En cours", done: "Terminé", blocked: "Bloqué",
-  waiting: "En attente", dropped: "Abandonné", failed: "Échec", unknown: "Inconnu"
+  open: "To do", active: "In progress", done: "Done", blocked: "Blocked",
+  waiting: "Waiting", dropped: "Dropped", failed: "Failed", unknown: "Unknown"
 };
 
 function newModel() {
@@ -54,15 +54,15 @@ function applyEvent(model, event) {
 
 function applyBatch(current, batch) {
   if (batch.protocol !== protocol || typeof batch.stream !== "string" ||
-      !Number.isSafeInteger(batch.cursor) || !Array.isArray(batch.events)) throw Error("Contrat de lecture incompatible");
-  if (!batch.reset && current.stream && batch.stream !== current.stream) throw Error("Le flux a changé");
+      !Number.isSafeInteger(batch.cursor) || !Array.isArray(batch.events)) throw Error("Incompatible feed contract");
+  if (!batch.reset && current.stream && batch.stream !== current.stream) throw Error("The stream changed");
   const start = batch.reset ? 0 : current.cursor;
   const incoming = batch.events.filter(e => e.seq > start);
   let next = start;
   for (const e of incoming) {
-    if (e.seq !== ++next || typeof e.kind !== "string" || typeof e.id !== "string") throw Error("Séquence de reprise incomplète");
+    if (e.seq !== ++next || typeof e.kind !== "string" || typeof e.id !== "string") throw Error("Incomplete resume sequence");
   }
-  if (next !== batch.cursor) throw Error("Curseur incohérent");
+  if (next !== batch.cursor) throw Error("Inconsistent cursor");
   const model = batch.reset ? newModel() : current;
   model.source = batch.source;
   model.stream = batch.stream;

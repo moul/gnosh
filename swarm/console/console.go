@@ -81,6 +81,8 @@ type Config struct {
 	DaemonSocket string
 	// Roadmap is optional roadmap metadata for daemon mode.
 	Roadmap string
+	// RoadmapJSON is inline roadmap metadata, used when Roadmap is empty.
+	RoadmapJSON []byte
 	// Step is the simulator delay between journal events (0 freezes it).
 	Step time.Duration
 	// LoopbackOnly rejects requests whose Host header is not loopback, which
@@ -93,7 +95,7 @@ func Handler(cfg Config) (http.Handler, error) {
 	if cfg.Step < 0 {
 		return nil, errors.New("invalid simulator step")
 	}
-	if cfg.DaemonSocket == "" && cfg.Roadmap != "" {
+	if cfg.DaemonSocket == "" && (cfg.Roadmap != "" || len(cfg.RoadmapJSON) != 0) {
 		return nil, errors.New("a roadmap requires a daemon socket")
 	}
 	fixture, err := loadScenario()
@@ -102,7 +104,7 @@ func Handler(cfg Config) (http.Handler, error) {
 	}
 	read, source := simulator(fixture, cfg.Step), "simulator"
 	if cfg.DaemonSocket != "" {
-		read, err = daemonFeed(cfg.DaemonSocket, cfg.Roadmap)
+		read, err = daemonFeed(cfg.DaemonSocket, cfg.Roadmap, cfg.RoadmapJSON)
 		if err != nil {
 			return nil, err
 		}

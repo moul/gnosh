@@ -9,10 +9,10 @@ function graphLevels(objectives) {
   return levels;
 }
 function graph(objectives, selected) {
-  if(!objectives.length)return empty("La source ne publie aucun objectif.");
+  if(!objectives.length)return empty("The source publishes no objective.");
   const levels=graphLevels(objectives);
   if(!levels||graphLayout==="list") return `<div class="goal-list">${objectives.map(o=>routeLink(["roadmap",o.id],
-    `${metaId(o.id)}<strong>${esc(o.title)}</strong>${stateChip(objectiveState(o))}<small>${(o.requires||[]).length?"Requiert "+esc(o.requires.join(", ")):"Sans prérequis"}</small>`,
+    `${metaId(o.id)}<strong>${esc(o.title)}</strong>${stateChip(objectiveState(o))}<small>${(o.requires||[]).length?"Requires "+esc(o.requires.join(", ")):"No prerequisite"}</small>`,
     "goal-list-row"+(selected.id===o.id?" chosen":""),`data-objective="${esc(o.id)}"`)).join("")}</div>`;
   const columns=Math.max(...levels.values())+1, groups=Array.from({length:columns},()=>[]);
   objectives.forEach(o=>groups[levels.get(o.id)].push(o));
@@ -36,16 +36,16 @@ function roadmapView(parts) {
   const objectives=entries(model.objectives);
   const o=model.objectives.get(parts[1]) || objectives.find(x=>objectiveState(x)==="active") || objectives[0];
   const depCount=objectives.reduce((n,x)=>n+(x.requires||[]).length,0);
-  const buttons=`<div class="toggle" role="group" aria-label="Disposition">${[["graph","roadmap","Graphe"],["list","list","Liste"]].map(([id,ic,title])=>`<button data-layout="${id}" aria-pressed="${graphLayout===id}" title="${title}">${icon(ic,15)}<span>${title}</span></button>`).join("")}</div>`;
+  const buttons=`<div class="toggle" role="group" aria-label="Layout">${[["graph","roadmap","Graph"],["list","list","List"]].map(([id,ic,title])=>`<button data-layout="${id}" aria-pressed="${graphLayout===id}" title="${title}">${icon(ic,15)}<span>${title}</span></button>`).join("")}</div>`;
   const title=model.roadmap.title || "Roadmap";
-  const inspector=o?`<aside class="inspector"><div class="kicker">${icon("goal",15)}Objectif sélectionné</div><div class="inspector-id">${metaId(o.id)}${stateChip(objectiveState(o))}</div><h3>${esc(o.title)}</h3>
-    ${(o.missions||[]).map(id=>model.missions.get(id)).filter(Boolean).map(m=>`<p>${esc(m.brief)}</p><div class="field-label">Mission</div><div class="linked-name">${metaId(m.id)}<strong>${esc(m.title)}</strong></div>${routeLink(missionRoute(m),icon("mission",16)+"Ouvrir la mission","primary")}`).join("")}
-    <div class="dep"><span class="field-label">Prérequis</span>${(o.requires||[]).length?(o.requires||[]).map(k=>routeLink(["roadmap",k],icon("git",14)+esc(k),"dep-link")).join(""):"<span>Aucun</span>"}</div></aside>`:"";
-  return hero("Roadmap",title,`<div class="hero-stat">${icon("git",17)}${count(depCount,"dépendance")}</div>`) +
-    `<section class="panel">${panelHead("roadmap","Graphe des objectifs",buttons)}<div class="graph-split"><div class="graph-side">${graph(objectives,o)}<div class="graph-note"><span class="edge-sample"></span>Le prérequis pointe vers l’objectif dépendant.<b>${count(objectives.length,"objectif")}</b></div></div>${inspector}</div></section>`+
-    `<section class="panel">${panelHead("mission","Missions",`<span class="muted">${count(activeRuns().length,"session active","sessions actives")}</span>`)}<div class="table-wrap"><table class="mission-table"><thead><tr><th>Mission</th><th>Objectif</th><th>État mem</th><th>Session</th></tr></thead><tbody>${entries(model.missions).map(m=>{
+  const inspector=o?`<aside class="inspector"><div class="kicker">${icon("goal",15)}Selected objective</div><div class="inspector-id">${metaId(o.id)}${stateChip(objectiveState(o))}</div><h3>${esc(o.title)}</h3>
+    ${(o.missions||[]).map(id=>model.missions.get(id)).filter(Boolean).map(m=>`<p>${esc(m.brief)}</p><div class="field-label">Mission</div><div class="linked-name">${metaId(m.id)}<strong>${esc(m.title)}</strong></div>${routeLink(missionRoute(m),icon("mission",16)+"Open the mission","primary")}`).join("")}
+    <div class="dep"><span class="field-label">Prerequisites</span>${(o.requires||[]).length?(o.requires||[]).map(k=>routeLink(["roadmap",k],icon("git",14)+esc(k),"dep-link")).join(""):"<span>None</span>"}</div></aside>`:"";
+  return hero("Roadmap",title,`<div class="hero-stat">${icon("git",17)}${count(depCount,"dependency","dependencies")}</div>`) +
+    `<section class="panel">${panelHead("roadmap","Objective graph",buttons)}<div class="graph-split"><div class="graph-side">${graph(objectives,o)}<div class="graph-note"><span class="edge-sample"></span>Each prerequisite points to the objective that depends on it.<b>${count(objectives.length,"objective")}</b></div></div>${inspector}</div></section>`+
+    `<section class="panel">${panelHead("mission","Missions",`<span class="muted">${count(activeRuns().length,"active session","active sessions")}</span>`)}<div class="table-wrap"><table class="mission-table"><thead><tr><th>Mission</th><th>Objective</th><th>Mem state</th><th>Session</th></tr></thead><tbody>${entries(model.missions).map(m=>{
       const goals=objectives.filter(g=>(g.missions||[]).includes(m.id));
       const runs=entries(m.runs).filter(r=>r.state==="active");
-      return `<tr><td>${routeLink(missionRoute(m),metaId(m.id)+`<strong>${esc(m.title)}</strong>`,"mission-link")}</td><td>${goals.map(g=>routeLink(["roadmap",g.id],esc(g.title),"muted-link")).join(", ")||"Aucun"}</td><td>${stateChip(missionState(m))}</td><td>${runs.map(r=>routeLink(missionRoute(m,"run",r.frame,r.id),esc(r.session||r.id),"mono-link")).join(", ")||'<span class="quiet">Aucune</span>'}</td></tr>`;
+      return `<tr><td>${routeLink(missionRoute(m),metaId(m.id)+`<strong>${esc(m.title)}</strong>`,"mission-link")}</td><td>${goals.map(g=>routeLink(["roadmap",g.id],esc(g.title),"muted-link")).join(", ")||"None"}</td><td>${stateChip(missionState(m))}</td><td>${runs.map(r=>routeLink(missionRoute(m,"run",r.frame,r.id),esc(r.session||r.id),"mono-link")).join(", ")||'<span class="quiet">None</span>'}</td></tr>`;
     }).join("")}</tbody></table></div></section>`;
 }

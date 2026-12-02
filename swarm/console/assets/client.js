@@ -5,33 +5,33 @@ const offline=fixture!==null;
 const sourceName=document.getElementById("source-name"),sourceDetail=document.getElementById("source-detail");
 const stateBar=document.getElementById("link-state"),advance=document.getElementById("advance");
 function statusDisplay(){
-  const title=offline?"Démo autonome":online?"Flux connecté":failures?"Reconnexion…":"Connexion…";
+  const title=offline?"Offline demo":online?"Live feed":failures?"Reconnecting…":"Connecting…";
   const klass=offline?"demo":online?"live":"stale";
   if(stateBar.dataset.mode!==klass || stateBar.textContent!==title){
     stateBar.dataset.mode=klass;stateBar.innerHTML=`<i></i><span>${esc(title)}</span>`;
   }
-  sourceName.textContent=offline?"Journal de test":model.source==="daemon"?"Daemon Swarm":model.source==="simulator"?"Simulateur":"Source locale";
-  sourceDetail.textContent=model.stream?`Curseur ${model.cursor}`:"En attente du flux";
-  if(!offline&&failures)sourceDetail.textContent=model.stream?`Dernier curseur reçu · ${model.cursor}`:"Daemon indisponible";
+  sourceName.textContent=offline?"Test journal":model.source==="daemon"?"Swarm daemon":model.source==="simulator"?"Simulator":"Local source";
+  sourceDetail.textContent=model.stream?`Cursor ${model.cursor}`:"Waiting for the feed";
+  if(!offline&&failures)sourceDetail.textContent=model.stream?`Last cursor received · ${model.cursor}`:"Daemon unavailable";
   document.body.dataset.cursor=String(model.cursor);
   document.body.dataset.source=offline?"offline":model.source;
-  if(offline){advance.hidden=false;advance.textContent=model.cursor===fixture.events.length?"Recommencer la démo":"Événement suivant";}
+  if(offline){advance.hidden=false;advance.textContent=model.cursor===fixture.events.length?"Restart the demo":"Next event";}
   const footer=document.getElementById("footer");
-  const label=offline?"Journal synthétique embarqué":model.source==="daemon"?"API locale Swarm · lecture seule":"Journal synthétique · lecture seule";
-  footer.innerHTML=`<span>${icon("signal",13)} ${esc(label)}</span><span>${model.stream?`Curseur ${model.cursor}`:""}</span>`;
+  const label=offline?"Embedded synthetic journal":model.source==="daemon"?"Local Swarm API · read-only":"Synthetic journal · read-only";
+  footer.innerHTML=`<span>${icon("signal",13)} ${esc(label)}</span><span>${model.stream?`Cursor ${model.cursor}`:""}</span>`;
 }
 function render(){
-  const parts=readRoute(), section=parts[0]==="mission"?"mission":parts[0]==="flotte"?"fleet":"roadmap";
+  const parts=readRoute(), section=parts[0]==="mission"?"mission":parts[0]==="fleet"?"fleet":"roadmap";
   const main=document.getElementById("main"), focused=document.activeElement;
   const href=focused?.getAttribute("href"),focusKey=focused?.dataset.layout||focused?.dataset.filter;
   const focusID=focused?.id;
-  if(!model.stream)main.innerHTML=hero("Console Swarm","")+empty(failures?"Connexion au daemon en attente. La reprise est automatique.":"Chargement du flux…");
+  if(!model.stream)main.innerHTML=hero("Swarm Console","")+empty(failures?"Waiting for the daemon. The console reconnects automatically.":"Loading the feed…");
   else {
     if(!lastMission)lastMission=entries(model.missions).find(m=>missionState(m)==="active")?.id||entries(model.missions)[0]?.id;
     main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():roadmapView(parts);
   }
   renderNav(section);statusDisplay();
-  const label={mission:"Missions",fleet:"Flotte",roadmap:"Roadmap"}[section];
+  const label={mission:"Missions",fleet:"Fleet",roadmap:"Roadmap"}[section];
   document.getElementById("crumb").textContent=label;
   document.title=`${document.querySelector("h1")?.textContent || label} · Swarm`;
   if(focused && !focused.isConnected){

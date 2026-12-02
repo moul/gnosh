@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
 	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
@@ -116,6 +117,13 @@ func work(dir, key, label string) error {
 			r.Error = "fixture gate timed out"
 			return driver.Write(receipt, r)
 		}
+	} else if d, result, failure, ok := demo.Pace(label); ok && demo.Enabled() {
+		time.Sleep(d)
+		r.Status, r.Text, r.Error = swarm.Succeeded, result, failure
+		if failure != "" {
+			r.Status, r.Text = swarm.Failed, ""
+		}
+		return driver.Write(receipt, r)
 	} else {
 		time.Sleep(80 * time.Millisecond)
 	}

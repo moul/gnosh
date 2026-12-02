@@ -27,12 +27,12 @@ function stateChip(value) {
 }
 const hash=(...parts)=>"#/"+parts.filter(v=>v!==undefined&&v!=="").map(v=>encodeURIComponent(v)).join("/");
 const routeLink=(parts,label,cls="",attrs="")=>`<a href="${esc(hash(...parts))}" class="${cls}" ${attrs}>${label}</a>`;
-const stamp=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(11,19) : "n.d.";
+const stamp=value=>value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(11,19) : "n/a";
 const count=(n,one,many=one+"s")=>`${n} ${n===1?one:many}`;
 const empty=message=>`<p class="empty">${esc(message)}</p>`;
 const metaId=value=>`<span class="id">${esc(value)}</span>`;
 const missionRoute=(m,tab="mem",frame,witness)=>["mission",m.id,tab,frame,witness];
-const fleetLink=()=>routeLink(["flotte"],"Voir la flotte","text-link");
+const fleetLink=()=>routeLink(["fleet"],"View the fleet","text-link");
 function panelHead(iconName,title,extra="") {
   return `<div class="panel-head"><h2>${icon(iconName)}${esc(title)}</h2>${extra}</div>`;
 }
@@ -40,9 +40,9 @@ function hero(title,description,aside="") {
   return `<div class="hero"><div><h1>${esc(title)}</h1>${description?`<p>${esc(description)}</p>`:""}</div>${aside}</div>`;
 }
 function sessionRows(pairs) {
-  if(!pairs.length) return empty("Aucune session dans cette vue.");
-  return `<div class="table-wrap"><table class="session-table"><thead><tr><th>Session</th><th>Mission</th><th>Frame mem</th><th>Run</th><th>État</th></tr></thead><tbody>${pairs.map(({m,run})=>
-    `<tr><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n.d.")}</code></td><td>${routeLink(missionRoute(m,"run",run.frame,run.id),metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td></tr>`).join("")}</tbody></table></div>`;
+  if(!pairs.length) return empty("No session in this view.");
+  return `<div class="table-wrap"><table class="session-table"><thead><tr><th>Session</th><th>Mission</th><th>Mem frame</th><th>Run</th><th>State</th></tr></thead><tbody>${pairs.map(({m,run})=>
+    `<tr><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n/a")}</code></td><td>${routeLink(missionRoute(m,"run",run.frame,run.id),metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function readRoute() {
   let parts=[];
@@ -53,7 +53,7 @@ function renderNav(section) {
   const targets=[
     ["roadmap","Roadmap",["roadmap"]],
     ["mission","Missions",["mission",model.missions.has(lastMission)?lastMission:[...model.missions.keys()][0]]],
-    ["fleet","Flotte",["flotte"]]
+    ["fleet","Fleet",["fleet"]]
   ];
   document.getElementById("nav").innerHTML=targets.map(([key,label,route])=>routeLink(route,icon(key)+esc(label)+(key==="fleet"&&activeRuns().length?`<span class="nav-count">${activeRuns().length}</span>`:""),"nav-link"+(section===key?" selected":""),section===key?'aria-current="page"':"")).join("");
 }

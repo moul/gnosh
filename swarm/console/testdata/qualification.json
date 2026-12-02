@@ -8,15 +8,15 @@
       "at": "2026-11-23T09:40:17.000Z",
       "kind": "roadmap",
       "id": "R-07",
-      "title": "Qualification de la livraison v2",
-      "description": "Préserver la lecture des journaux v1 avant de publier le nouvel artefact."
+      "title": "Qualification of the v2 release",
+      "description": "Keep v1 journals readable before publishing the new artifact."
     },
     {
       "seq": 2,
       "at": "2026-11-23T09:40:34.000Z",
       "kind": "objective",
       "id": "OBJ-01",
-      "title": "Figer la référence",
+      "title": "Freeze the reference",
       "requires": [],
       "missions": [
         "MIS-01"
@@ -28,8 +28,8 @@
       "kind": "mission",
       "mission": "MIS-01",
       "id": "MIS-01",
-      "title": "Référence v1",
-      "brief": "Figer le jeu de référence et les critères de lecture.",
+      "title": "v1 reference",
+      "brief": "Freeze the reference set and the reading criteria.",
       "root": "baseline"
     },
     {
@@ -37,7 +37,7 @@
       "at": "2026-11-23T09:41:08.000Z",
       "kind": "objective",
       "id": "OBJ-02",
-      "title": "Relire les journaux",
+      "title": "Re-read the journals",
       "requires": [
         "OBJ-01"
       ],
@@ -51,8 +51,8 @@
       "kind": "mission",
       "mission": "MIS-02",
       "id": "MIS-02",
-      "title": "Compatibilité du journal",
-      "brief": "Relire les fixtures v1 avec le lecteur v2 et conserver chaque résultat.",
+      "title": "Journal compatibility",
+      "brief": "Re-read the v1 fixtures with the v2 reader and keep every result.",
       "root": "engineering"
     },
     {
@@ -60,7 +60,7 @@
       "at": "2026-11-23T09:41:42.000Z",
       "kind": "objective",
       "id": "OBJ-03",
-      "title": "Valider l’artefact",
+      "title": "Validate the artifact",
       "requires": [
         "OBJ-01"
       ],
@@ -74,8 +74,8 @@
       "kind": "mission",
       "mission": "MIS-03",
       "id": "MIS-03",
-      "title": "Recette de l’artefact",
-      "brief": "Vérifier le paquet v2 sur un environnement vierge et qualifier ses écarts.",
+      "title": "Artifact acceptance",
+      "brief": "Check the v2 package in a clean environment and qualify any gaps.",
       "root": "quality"
     },
     {
@@ -83,7 +83,7 @@
       "at": "2026-11-23T09:42:16.000Z",
       "kind": "objective",
       "id": "OBJ-04",
-      "title": "Autoriser la sortie",
+      "title": "Authorize the release",
       "requires": [
         "OBJ-02",
         "OBJ-03"
@@ -98,8 +98,8 @@
       "kind": "mission",
       "mission": "MIS-04",
       "id": "MIS-04",
-      "title": "Annonce de livraison",
-      "brief": "Préparer l’annonce quand les deux branches de vérification ont livré leurs preuves.",
+      "title": "Release announcement",
+      "brief": "Prepare the announcement once both verification branches have delivered their evidence.",
       "root": "launch"
     },
     {
@@ -108,7 +108,7 @@
       "kind": "frame",
       "mission": "MIS-01",
       "id": "root",
-      "title": "Contrat de référence",
+      "title": "Reference contract",
       "state": "done",
       "parent": "",
       "path": "baseline"
@@ -119,7 +119,7 @@
       "kind": "frame",
       "mission": "MIS-01",
       "id": "fixture",
-      "title": "Archiver la fixture v1",
+      "title": "Archive the v1 fixture",
       "state": "done",
       "parent": "root",
       "path": "baseline/fixture"
@@ -131,8 +131,8 @@
       "mission": "MIS-01",
       "id": "RES-01",
       "frame": "fixture",
-      "title": "Fixture de référence archivée",
-      "detail": "Le jeu v1 contient 12 entrées. Le manifeste en fixe l’ordre et la version.",
+      "title": "Reference fixture archived",
+      "detail": "The v1 set contains 12 entries. The manifest fixes their order and version.",
       "artifact": "fixtures/v1/manifest.json"
     },
     {
@@ -141,7 +141,7 @@
       "kind": "frame",
       "mission": "MIS-02",
       "id": "root",
-      "title": "Vérifier la compatibilité",
+      "title": "Check compatibility",
       "state": "active",
       "parent": "",
       "path": "engineering"
@@ -152,7 +152,7 @@
       "kind": "frame",
       "mission": "MIS-02",
       "id": "load",
-      "title": "Charger la fixture v1",
+      "title": "Load the v1 fixture",
       "state": "done",
       "parent": "root",
       "path": "engineering/nested/load"
@@ -163,7 +163,7 @@
       "kind": "frame",
       "mission": "MIS-02",
       "id": "verify",
-      "title": "Comparer les lectures",
+      "title": "Compare the readings",
       "state": "active",
       "parent": "root",
       "path": "engineering/nested/verify"
@@ -174,7 +174,7 @@
       "kind": "frame",
       "mission": "MIS-02",
       "id": "rebuild",
-      "title": "Régénérer la fixture",
+      "title": "Regenerate the fixture",
       "state": "open",
       "parent": "root",
       "path": "engineering/rebuild"
@@ -185,7 +185,7 @@
       "kind": "frame",
       "mission": "MIS-03",
       "id": "root",
-      "title": "Qualifier le paquet v2",
+      "title": "Qualify the v2 package",
       "state": "active",
       "parent": "",
       "path": "quality"
@@ -196,7 +196,7 @@
       "kind": "frame",
       "mission": "MIS-03",
       "id": "unpack",
-      "title": "Extraire le paquet",
+      "title": "Unpack the package",
       "state": "done",
       "parent": "root",
       "path": "quality/unpack"
@@ -207,7 +207,7 @@
       "kind": "frame",
       "mission": "MIS-03",
       "id": "verify",
-      "title": "Exécuter les contrôles",
+      "title": "Run the checks",
       "state": "active",
       "parent": "root",
       "path": "quality/verify"
@@ -218,7 +218,7 @@
       "kind": "frame",
       "mission": "MIS-04",
       "id": "root",
-      "title": "Publier l’annonce",
+      "title": "Publish the announcement",
       "state": "blocked",
       "parent": "",
       "path": "launch/announce"
@@ -231,7 +231,7 @@
       "id": "RUN-17",
       "session": "gnosh-17",
       "frame": "verify",
-      "prompt": "Dans engineering/nested/verify, ouvre le manifeste v1 figé par MIS-01. Compare les 12 entrées avec le lecteur v2 en préservant les fixtures. Consigne toute divergence dans mem et joins la sortie du comparateur au résultat."
+      "prompt": "In engineering/nested/verify, open the v1 manifest frozen by MIS-01. Compare the 12 entries with the v2 reader, preserving the fixtures. Record any divergence in mem and attach the comparator output to the result."
     },
     {
       "seq": 22,
@@ -241,7 +241,7 @@
       "id": "RUN-18",
       "session": "gnosh-18",
       "frame": "verify",
-      "prompt": "Dans quality/verify, installe l’artefact v2 dans un répertoire vierge. Exécute les contrôles disponibles, note toute dépendance absente et dépose le rapport de recette dans mem."
+      "prompt": "In quality/verify, install the v2 artifact in a clean directory. Run the available checks, note any missing dependency and file the acceptance report in mem."
     },
     {
       "seq": 23,
@@ -251,8 +251,8 @@
       "id": "RES-05",
       "frame": "load",
       "run": "RUN-17",
-      "title": "Manifeste v1 chargé",
-      "detail": "Les 12 entrées du jeu de référence sont lisibles. Le manifeste est intact.",
+      "title": "v1 manifest loaded",
+      "detail": "The 12 entries of the reference set are readable. The manifest is intact.",
       "artifact": "fixtures/v1/manifest.json"
     },
     {
@@ -263,8 +263,8 @@
       "id": "RES-06",
       "frame": "unpack",
       "run": "RUN-18",
-      "title": "Paquet v2 lisible",
-      "detail": "Le paquet a été extrait dans un répertoire vierge avec le manifeste attendu.",
+      "title": "v2 package readable",
+      "detail": "The package was unpacked in a clean directory with the expected manifest.",
       "artifact": "artifacts/v2/manifest.json"
     },
     {
@@ -275,8 +275,8 @@
       "id": "OBS-07",
       "frame": "verify",
       "run": "RUN-17",
-      "title": "Une entrée v1 est sans horodatage",
-      "detail": "L’entrée 08 de la fixture historique omet le champ at. Le lecteur v2 attend une valeur pour ce champ."
+      "title": "A v1 entry has no timestamp",
+      "detail": "Entry 08 of the historical fixture omits the at field. The v2 reader expects a value for that field."
     },
     {
       "seq": 26,
@@ -284,11 +284,11 @@
       "kind": "plan.add",
       "mission": "MIS-02",
       "id": "legacy",
-      "title": "Tester l’entrée sans date",
+      "title": "Test the entry without a date",
       "path": "engineering/nested/verify/legacy",
       "parent": "verify",
       "state": "open",
-      "reason": "L’entrée 08 couvre un cas v1 absent du test de compatibilité.",
+      "reason": "Entry 08 covers a v1 case missing from the compatibility test.",
       "cause": "OBS-07",
       "run": "RUN-17"
     },
@@ -298,7 +298,7 @@
       "kind": "plan.drop",
       "mission": "MIS-02",
       "id": "rebuild",
-      "reason": "Régénérer la fixture effacerait précisément l’entrée historique à vérifier.",
+      "reason": "Regenerating the fixture would erase the very historical entry to be checked.",
       "cause": "OBS-07",
       "run": "RUN-17"
     },
@@ -310,8 +310,8 @@
       "id": "OBS-08",
       "frame": "verify",
       "run": "RUN-18",
-      "title": "Le linter interne est absent",
-      "detail": "Le runner de recette dispose du validateur de manifeste. Le binaire acme-lint est absent de son image."
+      "title": "The internal linter is missing",
+      "detail": "The acceptance runner has the manifest validator. The acme-lint binary is missing from its image."
     },
     {
       "seq": 29,
@@ -319,11 +319,11 @@
       "kind": "plan.add",
       "mission": "MIS-03",
       "id": "lint",
-      "title": "Choisir le contrôle de remplacement",
+      "title": "Choose the replacement check",
       "path": "quality/verify/lint",
       "parent": "verify",
       "state": "waiting",
-      "reason": "Le contrôle de recette dépend d’un outil absent de l’image.",
+      "reason": "The acceptance check depends on a tool missing from the image.",
       "cause": "OBS-08",
       "run": "RUN-18"
     },
@@ -336,8 +336,8 @@
       "frame": "lint",
       "run": "RUN-18",
       "cause": "OBS-08",
-      "title": "Accepter le validateur de manifeste ?",
-      "detail": "Le contrôle structurel peut continuer. Le remplacement de la règle acme-lint attend une décision de l’opérateur."
+      "title": "Accept the manifest validator?",
+      "detail": "The structural check can continue. Replacing the acme-lint rule awaits an operator decision."
     },
     {
       "seq": 31,
@@ -347,7 +347,7 @@
       "id": "L-18a",
       "frame": "verify",
       "run": "RUN-18",
-      "text": "Validation du manifeste v2 en cours."
+      "text": "Validating the v2 manifest."
     },
     {
       "seq": 32,
@@ -357,7 +357,7 @@
       "id": "L-17a",
       "frame": "verify",
       "run": "RUN-17",
-      "text": "Comparaison des entrées historiques en cours."
+      "text": "Comparing the historical entries."
     },
     {
       "seq": 33,
@@ -367,7 +367,7 @@
       "id": "L-18b",
       "frame": "verify",
       "run": "RUN-18",
-      "text": "Les six contrôles structurels ont rendu leur résultat."
+      "text": "The six structural checks have returned their result."
     },
     {
       "seq": 34,
@@ -377,7 +377,7 @@
       "id": "L-17b",
       "frame": "verify",
       "run": "RUN-17",
-      "text": "Entrée 08 relue avec le décodeur de compatibilité."
+      "text": "Entry 08 re-read with the compatibility decoder."
     },
     {
       "seq": 35,
@@ -387,8 +387,8 @@
       "id": "RES-09",
       "frame": "legacy",
       "run": "RUN-17",
-      "title": "Entrée 08 reproduite",
-      "detail": "La lecture sans horodatage conserve le contenu et l’ordre du journal.",
+      "title": "Entry 08 reproduced",
+      "detail": "Reading without a timestamp preserves the journal's content and order.",
       "artifact": "reports/v1/entry-08.json"
     },
     {
@@ -407,8 +407,8 @@
       "id": "RES-10",
       "frame": "verify",
       "run": "RUN-18",
-      "title": "Six contrôles structurels réussis",
-      "detail": "Le rapport du manifeste est disponible. La dérogation au linter reste ouverte.",
+      "title": "Six structural checks passed",
+      "detail": "The manifest report is available. The linter waiver remains open.",
       "artifact": "reports/v2/package.json"
     },
     {
@@ -426,7 +426,7 @@
       "mission": "MIS-03",
       "id": "RUN-18",
       "state": "done",
-      "text": "Résultat de recette rattaché à quality/verify."
+      "text": "Acceptance result attached to quality/verify."
     },
     {
       "seq": 40,
@@ -436,8 +436,8 @@
       "id": "RES-11",
       "frame": "verify",
       "run": "RUN-17",
-      "title": "Douze entrées relues",
-      "detail": "Les 12 entrées v1 sont relues à l’identique, y compris celle sans horodatage.",
+      "title": "Twelve entries re-read",
+      "detail": "The 12 v1 entries are re-read identically, including the one without a timestamp.",
       "artifact": "reports/v1/comparison.json"
     },
     {
@@ -463,7 +463,7 @@
       "mission": "MIS-02",
       "id": "RUN-17",
       "state": "done",
-      "text": "La preuve de compatibilité est rattachée à engineering/nested/verify."
+      "text": "The compatibility proof is attached to engineering/nested/verify."
     }
   ]
 }

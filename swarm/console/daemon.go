@@ -31,18 +31,24 @@ type daemonMission struct {
 	Actions  []daemonAction `json:"actions"`
 }
 type roadmapMetadata struct {
-	Title      string  `json:"title"`
-	Objectives []event `json:"objectives"`
+	Title       string  `json:"title"`
+	Description string  `json:"description,omitempty"`
+	Objectives  []event `json:"objectives"`
+	// Missions optionally labels daemon missions: id, title and brief.
+	Missions []event `json:"missions,omitempty"`
 }
 
-func daemonFeed(socket, roadmap string) (readFeed, error) {
+func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 	var meta roadmapMetadata
+	b := inline
 	if roadmap != "" {
-		b, err := os.ReadFile(roadmap)
-		if err != nil {
+		var err error
+		if b, err = os.ReadFile(roadmap); err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(b, &meta); err != nil {
+	}
+	if len(b) != 0 {
+		if err := json.Unmarshal(b, &meta); err != nil {
 			return nil, err
 		}
 	}
@@ -79,18 +85,26 @@ func daemonFeed(socket, roadmap string) (readFeed, error) {
 func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 	title := meta.Title
 	if title == "" {
-		title = "Missions du daemon Swarm"
+		title = "Swarm daemon missions"
 	}
-	out := []event{{Kind: "roadmap", ID: "swarm", Title: title}}
+	out := []event{{Kind: "roadmap", ID: "swarm", Title: title, Description: meta.Description}}
 	for _, o := range meta.Objectives {
 		o.Kind = "objective"
 		out = append(out, o)
+	}
+	labels := make(map[string]event, len(meta.Missions))
+	for _, m := range meta.Missions {
+		labels[m.ID] = m
 	}
 	for _, m := range missions {
 		if len(meta.Objectives) == 0 {
 			out = append(out, event{ID: m.ID, Kind: "objective", Title: m.ID, Missions: []string{m.ID}})
 		}
-		out = append(out, event{Kind: "mission", ID: m.ID, Mission: m.ID, Title: m.ID, Revision: m.Revision})
+		label := labels[m.ID]
+		if label.Title == "" {
+			label.Title = m.ID
+		}
+		out = append(out, event{Kind: "mission", ID: m.ID, Mission: m.ID, Title: label.Title, Brief: label.Brief, Revision: m.Revision})
 		paths := make(map[string]bool, len(m.Actions))
 		for _, a := range m.Actions {
 			paths[a.ID] = true
@@ -114,7 +128,7 @@ func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 			}
 			out = append(out, event{Kind: "frame", Mission: m.ID, ID: a.ID, Title: a.ID, Path: a.ID, Parent: parent, State: state, Depends: a.Depends})
 			if a.Kind == "input" && (state == "waiting" || state == "blocked") {
-				out = append(out, event{Kind: "decision", Mission: m.ID, ID: a.ID, Title: a.ID, Frame: a.ID, Detail: "Ce point attend une saisie opérateur dans Swarm."})
+				out = append(out, event{Kind: "decision", Mission: m.ID, ID: a.ID, Title: a.ID, Frame: a.ID, Detail: "This step waits for operator input in Swarm."})
 			}
 			if a.RunKey != "" {
 				out = append(out, event{Kind: "run.started", Mission: m.ID, ID: a.RunKey, Frame: a.ID, Prompt: a.Prompt, Session: a.Session, State: state, Revision: a.Started})

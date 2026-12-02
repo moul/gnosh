@@ -20,6 +20,7 @@ import (
 
 	"github.com/gnosh-ai/gnosh/swarm/console"
 	"github.com/gnosh-ai/gnosh/swarm/internal/daemon"
+	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
 	"github.com/gnosh-ai/gnosh/swarm/internal/sim"
 )
 
@@ -44,6 +45,7 @@ func run() error {
 	drv := flag.String("driver", "", "with -data: engine adapter executable (default: built-in simulator)")
 	engineID := flag.String("engine-id", "", "with -data: stable backend/profile identity (default sim-v1 for the simulator)")
 	workers := flag.Int("workers", 2, "with -data: maximum concurrent engine sessions")
+	seedDemo := flag.Bool("seed-demo", false, "with -data: submit the English demo roadmap when the store holds no mission, paced for the built-in simulator")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flag.Arg(0))
@@ -57,8 +59,18 @@ func run() error {
 	if *data != "" && *socket != "" {
 		return errors.New("-data and -daemon-socket are exclusive")
 	}
-	if *data == "" && (*drv != "" || *engineID != "") {
-		return errors.New("-driver and -engine-id require -data")
+	if *data == "" && (*drv != "" || *engineID != "" || *seedDemo) {
+		return errors.New("-driver, -engine-id and -seed-demo require -data")
+	}
+	var roadmapJSON []byte
+	if *seedDemo {
+		// The simulator runs as a child of this process and inherits the pacing.
+		if err := os.Setenv(demo.Env, "1"); err != nil {
+			return err
+		}
+		if *roadmap == "" {
+			roadmapJSON = demo.Roadmap()
+		}
 	}
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil {
@@ -97,9 +109,18 @@ func run() error {
 		}
 		*socket = daemon.Socket(state)
 		fmt.Fprintf(os.Stderr, "swarmd: %s\n", *socket)
+		if *seedDemo {
+			n, err := demo.Seed(ctx, *socket)
+			if err != nil {
+				cancel()
+				<-daemonDone
+				return fmt.Errorf("seed demo: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "seed-demo: %d missions submitted\n", n)
+		}
 	}
 
-	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, Step: *step, LoopbackOnly: console.Loopback(host)})
+	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: console.Loopback(host)})
 	if err != nil {
 		return err
 	}
