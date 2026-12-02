@@ -21,17 +21,21 @@ function statusDisplay(){
   footer.innerHTML=`<span>${icon("signal",13)} ${esc(label)}</span><span>${model.stream?`Cursor ${model.cursor}`:""}</span>`;
 }
 function render(){
-  const parts=readRoute(), section=parts[0]==="mission"?"mission":parts[0]==="fleet"?"fleet":"roadmap";
+  const parts=readRoute(), section=parts[0]==="mission"?"mission":parts[0]==="fleet"?"fleet":insightSections.includes(parts[0])?parts[0]:"roadmap";
   const main=document.getElementById("main"), focused=document.activeElement;
   const href=focused?.getAttribute("href"),focusKey=focused?.dataset.layout||focused?.dataset.filter;
   const focusID=focused?.id;
   if(!model.stream)main.innerHTML=hero("Swarm Console","")+empty(failures?"Waiting for the daemon. The console reconnects automatically.":"Loading the feed…");
   else {
     if(!lastMission)lastMission=entries(model.missions).find(m=>missionState(m)==="active")?.id||entries(model.missions)[0]?.id;
-    main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():roadmapView(parts);
+    main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():insightSections.includes(section)?insightView(parts):roadmapView(parts);
   }
   renderNav(section);statusDisplay();
-  const label={mission:"Missions",fleet:"Fleet",roadmap:"Roadmap"}[section];
+  if(section==="graph")bindExplorer();
+  const box=document.getElementById("log-box");
+  if(box&&insight.log.follow)box.scrollTop=box.scrollHeight;
+  if(parts[0]==="mem"&&parts[3])document.getElementById("todo-"+parts[3])?.scrollIntoView({block:"center"});
+  const label={mission:"Missions",fleet:"Fleet",roadmap:"Roadmap",...sectionTitle}[section];
   document.getElementById("crumb").textContent=label;
   document.title=`${document.querySelector("h1")?.textContent || label} · Swarm`;
   if(focused && !focused.isConnected){
@@ -53,7 +57,7 @@ document.addEventListener("click",event=>{
 document.addEventListener("change",event=>{
   if(event.target.id==="mission-select")location.hash=hash("mission",event.target.value);
 });
-window.addEventListener("hashchange",()=>{render();window.scrollTo(0,0)});
+window.addEventListener("hashchange",()=>{render();window.scrollTo(0,0);refreshInsight()});
 async function poll(){
   try{
     const params=new URLSearchParams({after:String(needsReset?0:model.cursor),stream:needsReset?"":model.stream});
@@ -72,4 +76,4 @@ async function poll(){
   setTimeout(poll,Math.min(5000,700*2**Math.min(failures,3)));
 }
 if(offline)replay(fixture.initial,true);
-else{render();poll();}
+else{render();poll();refreshInsight();}

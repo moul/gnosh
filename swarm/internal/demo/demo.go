@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
@@ -20,6 +21,10 @@ import (
 
 // Env, set to "1" in the simulator's environment, paces demo actions.
 const Env = "SWARM_SIM_DEMO"
+
+// StuckAfter is the lease age the doctor flags in the demo, short enough
+// that the demo's one silent session turns amber within a minute.
+const StuckAfter = 25 * time.Second
 
 // Step is one demo action with its simulated duration and outcome.
 type Step struct {
@@ -30,12 +35,39 @@ type Step struct {
 	Seconds   int
 	Result    string // proof text on success
 	Failure   string // non-empty: the simulator fails this action
+	Thought   string // what the session keeps in mem while it works
 }
 
 // Mission is one demo mission.
 type Mission struct {
 	ID, Title, Brief string
 	Steps            []Step
+	Facts, Rules     [][2]string // name, text: what the mission's mem keeps for every session
+}
+
+// Notes is the mem the simulated session of label (mission/action) shows.
+func Notes(label, session string) (swarm.SessionNotes, bool) {
+	for _, m := range Missions {
+		for _, s := range m.Steps {
+			if m.ID+"/"+s.ID != label {
+				continue
+			}
+			n := swarm.SessionNotes{Session: session, Frame: s.ID}
+			thought := s.Thought
+			if thought == "" {
+				thought = "Plan: " + strings.TrimSuffix(s.Prompt, ".") + ", then pop with what came of it."
+			}
+			n.Thoughts = append(n.Thoughts, swarm.MemNote{Name: "approach", Text: thought, By: session})
+			for _, f := range m.Facts {
+				n.Facts = append(n.Facts, swarm.MemNote{Name: f[0], Text: f[1]})
+			}
+			for _, r := range m.Rules {
+				n.Rules = append(n.Rules, swarm.MemNote{Name: r[0], Text: r[1]})
+			}
+			return n, true
+		}
+	}
+	return swarm.SessionNotes{}, false
 }
 
 // Objective is one node of the roadmap graph; each links missions.
@@ -53,28 +85,30 @@ var Missions = []Mission{
 		{ID: "outline/write-guides", Prompt: "Write the getting-started and concepts guides from the outline.", DependsOn: []string{"outline"}, Priority: 2, Seconds: 6, Result: "Guides written: 7 pages, 5 runnable examples."},
 		{ID: "outline/api-reference", Prompt: "Generate the API reference from the package doc comments.", DependsOn: []string{"outline"}, Priority: 2, Seconds: 6, Result: "API reference generated for 12 packages."},
 		{ID: "publish-preview", Prompt: "Build the site and publish a preview build.", DependsOn: []string{"outline/write-guides", "outline/api-reference"}, Priority: 2, Seconds: 4, Result: "Preview build published, 25 pages rendered."},
-		{ID: "publish-preview/check-links", Prompt: "Check every internal and external link of the preview build.", DependsOn: []string{"publish-preview"}, Priority: 2, Seconds: 3, Result: "312 links checked, 0 broken."},
-	}},
+		{ID: "publish-preview/check-links", Prompt: "Check every internal and external link of the preview build.", DependsOn: []string{"publish-preview"}, Priority: 2, Seconds: 2, Result: "312 links checked, 0 broken."},
+	}, Facts: [][2]string{{"cmd/docs-build", "make docs builds the site into public/"}, {"docs/style", "Guides use second person and present tense."}}, Rules: [][2]string{{"no-broken-links", "Never publish a build with a broken internal link."}}},
 	{ID: "issue-triage", Title: "Triage the open issues", Brief: "Export the open issues, label duplicates and summarise what blocks the launch.", Steps: []Step{
 		{ID: "export-issues", Prompt: "Export the open issues of the tracker to issues.json.", Priority: 1, Seconds: 3, Result: "148 open issues exported."},
 		{ID: "export-issues/label-duplicates", Prompt: "Label likely duplicates among the exported issues.", DependsOn: []string{"export-issues"}, Priority: 1, Seconds: 4, Failure: "issue tracker answered HTTP 429 (rate limited) after 60 label updates"},
 		{ID: "export-issues/label-duplicates-retry", Prompt: "Retry the duplicate labelling with batched updates and backoff, skipping the 60 already labelled.", DependsOn: []string{"export-issues"}, Seconds: 7, Result: "Retry succeeded: 23 duplicates labelled in 3 batches."},
-		{ID: "summarise-blockers", Prompt: "Summarise the issues that block the Q1 launch, grouped by area.", DependsOn: []string{"export-issues/label-duplicates-retry"}, Seconds: 4, Result: "9 launch blockers: 4 docs, 3 release, 2 realm."},
-	}},
+		{ID: "summarise-blockers", Prompt: "Summarise the issues that block the Q1 launch, grouped by area.", DependsOn: []string{"export-issues/label-duplicates-retry"}, Seconds: 9, Result: "9 launch blockers: 4 docs, 3 release, 2 realm."},
+	}, Facts: [][2]string{{"tracker/rate-limit", "The tracker allows 60 label updates per minute."}}, Rules: [][2]string{{"no-close", "Label issues; never close one without a person."}}},
 	{ID: "realm-leases", Title: "Gno realm: on-chain mission leases", Brief: "A Gno realm that leases a mission to one worker at a time, with expiry and renewal.", Steps: []Step{
 		{ID: "draft-realm-api", Prompt: "Draft the realm API: Lease, Renew, Release and the expiry rule.", Seconds: 4, Result: "Realm API drafted: 3 functions, 1 event."},
 		{ID: "draft-realm-api/lease-tests", Prompt: "Write table tests for lease, renewal, release and expiry.", DependsOn: []string{"draft-realm-api"}, Seconds: 7, Result: "14 tests written, all pass."},
-		{ID: "draft-realm-api/expiry-logic", Prompt: "Implement lease expiry by block height.", DependsOn: []string{"draft-realm-api"}, Seconds: 7, Result: "Expiry implemented; a lease lapses after 100 blocks."},
+		{ID: "draft-realm-api/expiry-logic", Prompt: "Implement lease expiry by block height.", DependsOn: []string{"draft-realm-api"}, Seconds: 11, Result: "Expiry implemented; a lease lapses after 100 blocks.", Thought: "Block height, not wall time: validators disagree on time."},
+		// This session never reports back, so its lease ages and the doctor flags it.
+		{ID: "draft-realm-api/gas-profile", Prompt: "Profile the gas cost of Lease and Renew under load.", DependsOn: []string{"draft-realm-api"}, Seconds: 1800, Result: "Gas profile recorded.", Thought: "The load generator stopped answering after 40 calls; waiting on it."},
 		{ID: "approve-gas-budget", DependsOn: []string{"draft-realm-api/lease-tests", "draft-realm-api/expiry-logic"}},
 		{ID: "approve-gas-budget/deploy-testnet", Prompt: "Deploy the realm to a local test network and run the tests against it.", DependsOn: []string{"approve-gas-budget"}, Seconds: 5, Result: "Realm deployed to the local test network."},
-	}},
+	}, Facts: [][2]string{{"realm/path", "gno.land/r/demo/leases"}, {"lease/expiry", "A lease lapses after 100 blocks unless renewed."}}, Rules: [][2]string{{"testnet-only", "Deploy to the local test network only, never to a public chain."}}},
 	{ID: "release-pipeline", Title: "Harden the release pipeline", Brief: "Reproducible, signed release builds with an SBOM, proven by a dry run.", Steps: []Step{
 		{ID: "pin-toolchain", Prompt: "Pin the Go toolchain and every CI action to an exact version.", Seconds: 3, Result: "Toolchain and 9 CI actions pinned."},
 		{ID: "pin-toolchain/reproducible-build", Prompt: "Make two clean builds and compare their checksums.", DependsOn: []string{"pin-toolchain"}, Seconds: 5, Result: "Two clean builds are byte-identical."},
 		{ID: "pin-toolchain/sbom", Prompt: "Generate an SBOM for the release artifacts.", DependsOn: []string{"pin-toolchain"}, Seconds: 4, Result: "SBOM generated: 41 modules."},
 		{ID: "sign-artifacts", Prompt: "Sign the release artifacts and verify the signatures.", DependsOn: []string{"pin-toolchain/reproducible-build"}, Seconds: 4, Result: "6 artifacts signed and verified."},
-		{ID: "dry-run-release", Prompt: "Run the whole release in dry-run mode.", DependsOn: []string{"sign-artifacts", "pin-toolchain/sbom"}, Seconds: 4, Result: "Dry run completed: 6 artifacts, SBOM, checksums."},
-	}},
+		{ID: "dry-run-release", Prompt: "Run the whole release in dry-run mode.", DependsOn: []string{"sign-artifacts", "pin-toolchain/sbom"}, Seconds: 6, Result: "Dry run completed: 6 artifacts, SBOM, checksums."},
+	}, Facts: [][2]string{{"cmd/release", "make release DRY_RUN=1"}, {"go/toolchain", "go1.27.1, pinned in go.mod"}}, Rules: [][2]string{{"sign-before-publish", "Every artifact is signed and verified before it is published."}}},
 }
 
 // Objectives is the "Q1 launch" roadmap: a graph of mission subgraphs.

@@ -16,6 +16,13 @@ type Scheduler struct {
 	Poll        time.Duration
 	CallTimeout time.Duration
 	Wake        chan struct{}
+	Insight     *Insight // optional: heartbeat and log lines
+}
+
+func (s *Scheduler) logf(level, mission, action, session, format string, args ...any) {
+	if s.Insight != nil {
+		s.Insight.Log.Logf(level, "driver", mission, action, session, format, args...)
+	}
 }
 
 func (s *Scheduler) Notify() {
@@ -31,6 +38,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		if err := s.step(ctx); err != nil {
 			return err
+		}
+		if s.Insight != nil {
+			s.Insight.Beat(time.Now())
 		}
 		select {
 		case <-ctx.Done():
@@ -134,6 +144,11 @@ func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 	}
 	if callErr == nil {
 		callErr = report.validate(job)
+	}
+	if callErr != nil {
+		s.logf("warn", item.mission, a.ID, a.SessionID, "%s %s: %v", verb, a.RunKey, callErr)
+	} else if verb == "ensure" {
+		s.logf("info", item.mission, a.ID, report.ID, "ensure %s: session %s is %s", a.RunKey, report.ID, report.Status)
 	}
 	_, err := s.Store.change(item.mission, a.ID, func(next *Action, m Mission) (bool, error) {
 		if next.RunKey != job.Key || next.Status != a.Status {

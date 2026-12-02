@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -24,6 +25,8 @@ type Config struct {
 	Workers     int           // maximum concurrent engine sessions
 	Poll        time.Duration // engine reconciliation interval
 	CallTimeout time.Duration // timeout for one driver call
+	Log         *logring.Ring // optional: where swarmd and driver lines go
+	StuckAfter  time.Duration // the doctor flags a lease older than this (default 10 minutes)
 }
 
 // Validate checks the configuration.
@@ -80,8 +83,31 @@ func Run(ctx context.Context, cfg Config, ready func(socket string)) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	scheduler := &swarm.Scheduler{Store: s, Engine: swarm.Driver{Path: path}, Workers: cfg.Workers, Poll: cfg.Poll, CallTimeout: cfg.CallTimeout, Wake: make(chan struct{}, 1)}
-	httpd := &http.Server{Handler: swarm.API(s, scheduler.Notify), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second}
+	if cfg.Log == nil {
+		cfg.Log = logring.New(2000)
+	}
+	if cfg.StuckAfter <= 0 {
+		cfg.StuckAfter = 10 * time.Minute
+	}
+	insight := &swarm.Insight{Log: cfg.Log, Socket: sock, Driver: path, Workers: cfg.Workers, Poll: cfg.Poll, StuckAfter: cfg.StuckAfter, Started: time.Now()}
+	s.Observe(func(e swarm.JournalEntry) {
+		level, what := logring.Info, e.Kind
+		switch {
+		case e.Kind == swarm.JournalError:
+			level, what = logring.Warn, "driver error: "+e.Error
+		case e.To == swarm.Failed || e.To == swarm.Blocked:
+			level, what = logring.Error, e.From+" -> "+e.To+": "+e.Error
+		case e.Action != "":
+			what = e.From + " -> " + e.To
+			if e.From == "" {
+				what = e.To
+			}
+		}
+		cfg.Log.Add(logring.Entry{At: e.At, Level: level, Source: "swarmd", Mission: e.Mission, Action: e.Action, Session: e.Session, Message: fmt.Sprintf("rev %d %s %s", e.Rev, e.Action, what)})
+	})
+	cfg.Log.Logf(logring.Info, "swarmd", "", "", "", "listening on %s, driver %s, %d workers", sock, filepath.Base(path), cfg.Workers)
+	scheduler := &swarm.Scheduler{Store: s, Engine: swarm.Driver{Path: path}, Workers: cfg.Workers, Poll: cfg.Poll, CallTimeout: cfg.CallTimeout, Wake: make(chan struct{}, 1), Insight: insight}
+	httpd := &http.Server{Handler: swarm.API(s, scheduler.Notify, insight), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second}
 	httpDone, workDone := make(chan error, 1), make(chan error, 1)
 	go func() { httpDone <- httpd.Serve(ln) }()
 	go func() { workDone <- scheduler.Run(ctx) }()

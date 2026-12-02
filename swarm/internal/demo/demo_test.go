@@ -28,7 +28,7 @@ func TestSeedIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: swarm.API(store, func() {})}
+	srv := &http.Server{Handler: swarm.API(store, func() {}, nil)}
 	go srv.Serve(ln)
 	defer srv.Close()
 
@@ -40,7 +40,7 @@ func TestSeedIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"docs-site": 5, "issue-triage": 4, "realm-leases": 5, "release-pipeline": 5}
+	want := map[string]int{"docs-site": 5, "issue-triage": 4, "realm-leases": 6, "release-pipeline": 5}
 	if len(missions) != len(want) {
 		t.Fatalf("got %d missions", len(missions))
 	}

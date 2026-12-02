@@ -1,0 +1,311 @@
+package swarm
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// Journal entry kinds.
+const (
+	JournalCreated  = "mission.created"
+	JournalImported = "mission.imported" // a mission found without a journal
+	JournalStatus   = "action.status"
+	JournalError    = "action.error" // a driver error while the action keeps its status
+	JournalPlanning = "mission.planning"
+)
+
+// JournalEntry is one durable change of the store. Rev is global and
+// strictly increasing; replaying the entries up to Rev gives the state of
+// every action at that revision.
+type JournalEntry struct {
+	Rev        uint64    `json:"rev"`
+	At         time.Time `json:"at"`
+	Kind       string    `json:"kind"`
+	Mission    string    `json:"mission"`
+	MissionRev uint64    `json:"mission_rev"`
+	Action     string    `json:"action,omitempty"`
+	From       string    `json:"from,omitempty"`
+	To         string    `json:"to,omitempty"`
+	Session    string    `json:"session,omitempty"`
+	RunKey     string    `json:"run_key,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	Actions    []string  `json:"actions,omitempty"` // on creation: every action, pending
+}
+
+const journalName = "journal.jsonl"
+
+// loadJournal reads the journal, cutting a torn tail, and returns the
+// entries. A missing journal returns no entries and no error.
+func loadJournal(path string) (entries []JournalEntry, torn bool, err error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	var good int64
+	for {
+		line, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			torn = len(bytes.TrimSpace(line)) != 0
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		var e JournalEntry
+		if json.Unmarshal(line, &e) != nil || e.Rev != uint64(len(entries))+1 {
+			torn = true
+			break
+		}
+		entries = append(entries, e)
+		good += int64(len(line))
+	}
+	if torn {
+		if err := f.Truncate(good); err != nil {
+			return nil, false, err
+		}
+	}
+	return entries, torn, nil
+}
+
+// diff lists the journal entries that turn old into next.
+func diff(old *Mission, next Mission) []JournalEntry {
+	var out []JournalEntry
+	base := JournalEntry{Mission: next.ID, MissionRev: next.Revision}
+	before := map[string]Action{}
+	if old == nil {
+		e := base
+		e.Kind = JournalCreated
+		e.To = Pending
+		for _, a := range next.Actions {
+			e.Actions = append(e.Actions, a.ID)
+		}
+		out = append(out, e)
+	} else {
+		for _, a := range old.Actions {
+			before[a.ID] = a
+		}
+		if old.Planning != next.Planning {
+			e := base
+			e.Kind = JournalPlanning
+			out = append(out, e)
+		}
+	}
+	for _, a := range next.Actions {
+		prev, ok := before[a.ID]
+		if ok && prev.Status == a.Status && prev.Error == a.Error && prev.SessionID == a.SessionID {
+			continue
+		}
+		if old == nil && a.Status == Pending {
+			continue
+		}
+		e := base
+		e.Action, e.To, e.Session, e.RunKey, e.Error = a.ID, a.Status, a.SessionID, a.RunKey, a.Error
+		e.Kind = JournalStatus
+		if ok {
+			e.From = prev.Status
+		}
+		if ok && prev.Status == a.Status {
+			e.Kind = JournalError
+		}
+		if a.Proof != nil && a.Status == Succeeded {
+			e.Result = a.Proof.Text
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// appendJournal writes entries durably, assigning their revisions. The
+// caller holds s.mu.
+func (s *Store) appendJournal(entries []JournalEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	now := s.now().UTC()
+	for i := range entries {
+		entries[i].Rev = uint64(len(s.journal)) + uint64(i) + 1
+		entries[i].At = now
+		b, err := json.Marshal(entries[i])
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir, journalName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.journal = append(s.journal, entries...)
+	for _, e := range entries {
+		s.series.observe(e, s.journal)
+		if s.observe != nil {
+			s.observe(e)
+		}
+	}
+	return nil
+}
+
+// ActionState is one action replayed from the journal.
+type ActionState struct {
+	Status  string `json:"status"`
+	Session string `json:"session,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Result  string `json:"result,omitempty"`
+}
+
+// MissionState is one mission replayed from the journal.
+type MissionState struct {
+	ID       string                 `json:"id"`
+	Revision uint64                 `json:"revision"`
+	Actions  map[string]ActionState `json:"actions"`
+}
+
+// Replay folds entries with Rev <= rev into the state of every mission.
+func Replay(entries []JournalEntry, rev uint64) map[string]*MissionState {
+	out := map[string]*MissionState{}
+	for _, e := range entries {
+		if e.Rev > rev {
+			break
+		}
+		m := out[e.Mission]
+		if m == nil {
+			m = &MissionState{ID: e.Mission, Actions: map[string]ActionState{}}
+			out[e.Mission] = m
+		}
+		m.Revision = e.MissionRev
+		for _, id := range e.Actions {
+			if _, ok := m.Actions[id]; !ok {
+				m.Actions[id] = ActionState{Status: Pending}
+			}
+		}
+		if e.Action == "" {
+			continue
+		}
+		a := m.Actions[e.Action]
+		a.Status, a.Session, a.Error = e.To, e.Session, e.Error
+		if e.Result != "" {
+			a.Result = e.Result
+		}
+		m.Actions[e.Action] = a
+	}
+	return out
+}
+
+// Journal returns a copy of the entries after rev, at most limit (0: all),
+// optionally of one mission, and the head revision.
+func (s *Store) Journal(after uint64, mission string, limit int) ([]JournalEntry, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []JournalEntry{}
+	for _, e := range s.journal {
+		if e.Rev <= after || (mission != "" && e.Mission != mission) {
+			continue
+		}
+		out = append(out, e)
+		if limit > 0 && len(out) == limit {
+			break
+		}
+	}
+	return out, uint64(len(s.journal))
+}
+
+// StateAt replays the journal up to rev (0 or past the head: the head).
+func (s *Store) StateAt(rev uint64) (map[string]*MissionState, uint64) {
+	s.mu.Lock()
+	entries := s.journal
+	s.mu.Unlock()
+	head := uint64(len(entries))
+	if rev == 0 || rev > head {
+		rev = head
+	}
+	return Replay(entries, rev), rev
+}
+
+// verifyJournal compares a full replay with the snapshots and lists every
+// disagreement. The caller holds s.mu.
+func (s *Store) verifyJournal() []string {
+	state := Replay(s.journal, uint64(len(s.journal)))
+	var problems []string
+	for id, m := range s.missions {
+		got := state[id]
+		if got == nil {
+			problems = append(problems, fmt.Sprintf("mission %s has no journal entry", id))
+			continue
+		}
+		for _, a := range m.Actions {
+			status := got.Actions[a.ID].Status
+			if status == "" {
+				status = Pending
+			}
+			if status != a.Status {
+				problems = append(problems, fmt.Sprintf("%s/%s is %s, the journal replays %s", id, a.ID, a.Status, status))
+			}
+		}
+	}
+	for id := range state {
+		if _, ok := s.missions[id]; !ok {
+			problems = append(problems, fmt.Sprintf("journal mission %s has no snapshot", id))
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// imported journals missions found on disk with no journal entry, so a
+// store written before the journal existed still replays.
+func (s *Store) importMissions(journaled map[string]bool) error {
+	ids := make([]string, 0, len(s.missions))
+	for id := range s.missions {
+		if !journaled[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	var entries []JournalEntry
+	for _, id := range ids {
+		m := s.missions[id]
+		imported := JournalEntry{Kind: JournalImported, Mission: id, MissionRev: m.Revision, To: m.Status}
+		for _, a := range m.Actions {
+			imported.Actions = append(imported.Actions, a.ID)
+		}
+		entries = append(entries, imported)
+		for _, a := range m.Actions {
+			if a.Status == Pending {
+				continue
+			}
+			e := JournalEntry{Kind: JournalStatus, Mission: id, MissionRev: m.Revision, Action: a.ID, To: a.Status, Session: a.SessionID, RunKey: a.RunKey, Error: a.Error}
+			if a.Proof != nil && a.Status == Succeeded {
+				e.Result = a.Proof.Text
+			}
+			entries = append(entries, e)
+		}
+	}
+	return s.appendJournal(entries)
+}

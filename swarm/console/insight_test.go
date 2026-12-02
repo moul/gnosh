@@ -1,0 +1,129 @@
+package console
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
+)
+
+func route(t *testing.T, h http.Handler, path string) (int, map[string]json.RawMessage) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	var body map[string]json.RawMessage
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	return rec.Code, body
+}
+
+func TestInsightRoutesThroughDaemon(t *testing.T) {
+	dir, err := os.MkdirTemp("", "swc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	store, err := swarm.Open(filepath.Join(dir, "s"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, _, err := store.Create("m1", swarm.Definition{Actions: []swarm.ActionSpec{{ID: "a", Kind: "gnosh", Prompt: "p"}, {ID: "a/b", Kind: "input", DependsOn: []string{"a"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := logring.New(8)
+	srv := &http.Server{Handler: swarm.API(store, func() {}, &swarm.Insight{Log: ring, Workers: 1})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	for i := 0; i < 20; i++ {
+		ring.Logf(logring.Info, "swarmd", "m1", "a", "", "line %d", i)
+	}
+	h, err := Handler(Config{DaemonSocket: sock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, keys := range map[string][]string{
+		"/console/v1/history":             {"head", "entries"},
+		"/console/v1/history?mission=m1":  {"head", "entries"},
+		"/console/v1/history/state?rev=1": {"rev", "missions"},
+		"/console/v1/logs?limit=3":        {"last", "capacity", "entries"},
+		"/console/v1/doctor":              {"status", "checks"},
+		"/console/v1/metrics":             {"samples", "latency", "workers"},
+		"/console/v1/mem/m1":              {"mission", "todos", "sessions", "facts", "rules"},
+	} {
+		code, body := route(t, h, path)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+		for _, k := range keys {
+			if _, ok := body[k]; !ok {
+				t.Errorf("%s: no %q", path, k)
+			}
+		}
+	}
+	// The log ring bound shows through the console: 8 of 20 lines kept.
+	_, body := route(t, h, "/console/v1/logs")
+	var entries []logring.Entry
+	json.Unmarshal(body["entries"], &entries)
+	if len(entries) != 8 || entries[0].Message != "line 12" || string(body["capacity"]) != "8" {
+		t.Fatalf("ring: %d entries, capacity %s", len(entries), body["capacity"])
+	}
+	// The doctor merges the console's checks and the daemon's.
+	_, body = route(t, h, "/console/v1/doctor")
+	var checks []swarm.Check
+	json.Unmarshal(body["checks"], &checks)
+	ids := map[string]bool{}
+	for _, c := range checks {
+		ids[c.ID] = true
+	}
+	for _, id := range []string{"console", "daemon", "replay", "leases", "skew"} {
+		if !ids[id] {
+			t.Errorf("doctor lacks %s: %v", id, ids)
+		}
+	}
+	// History replay at revision 1 knows the mission and its pending todos.
+	_, body = route(t, h, "/console/v1/history/state?rev=1")
+	var missions map[string]swarm.MissionState
+	json.Unmarshal(body["missions"], &missions)
+	if missions["m1"].Revision != 1 || len(missions["m1"].Actions) != 2 || missions["m1"].Actions["a/b"].Status != swarm.Pending {
+		t.Fatalf("replay at 1: %+v", missions)
+	}
+	if code, _ := route(t, h, "/console/v1/mem/nope"); code != 404 {
+		t.Errorf("missing mission: %d", code)
+	}
+}
+
+func TestInsightRoutesWithoutDaemon(t *testing.T) {
+	h, err := Handler(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := route(t, h, "/console/v1/metrics"); code != 503 || body["error"] == nil {
+		t.Errorf("metrics: %d %v", code, body)
+	}
+	code, body := route(t, h, "/console/v1/doctor")
+	if code != 200 || string(body["status"]) != `"amber"` {
+		t.Errorf("doctor: %d %s", code, body["status"])
+	}
+	if code, body := route(t, h, "/console/v1/logs"); code != 200 || body["entries"] == nil {
+		t.Errorf("logs: %d %v", code, body)
+	}
+	if code, _ := route(t, h, "/console/v1/logs?after=x"); code != 400 {
+		t.Errorf("bad cursor: %d", code)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/console/v1/doctor", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d", rec.Code)
+	}
+}

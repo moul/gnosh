@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 )
 
 //go:embed assets testdata/qualification.json
@@ -39,7 +41,7 @@ func page(f *scenario) (string, error) {
 	}
 	sheet := strings.Replace(string(css), "SWARM_INTER", "data:font/woff2;base64,"+base64.StdEncoding.EncodeToString(font), 1)
 	var script strings.Builder
-	for _, name := range []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "client.js"} {
+	for _, name := range []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "charts.js", "insight.js", "client.js"} {
 		part, err := read(name)
 		if err != nil {
 			return "", err
@@ -88,6 +90,9 @@ type Config struct {
 	// LoopbackOnly rejects requests whose Host header is not loopback, which
 	// guards a loopback listener against DNS rebinding.
 	LoopbackOnly bool
+	// Log receives the console's own lines and, without a daemon, backs the
+	// Log view. Nil keeps a small private ring.
+	Log *logring.Ring
 }
 
 // Handler returns the console HTTP handler.
@@ -114,8 +119,13 @@ func Handler(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Log == nil {
+		cfg.Log = logring.New(500)
+	}
+	cfg.Log.Logf(logring.Info, "console", "", "", "", "console ready, source %s", source)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /console/v1/feed", feedHandler(source, read))
+	insightRoutes(mux, cfg)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})

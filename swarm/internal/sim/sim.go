@@ -100,6 +100,13 @@ func work(dir, key, label string) error {
 		return err
 	}
 	r := swarm.Report{Key: key, ID: "sim-" + key, Status: swarm.Running}
+	// A plausible mem for the console: the session's thought on its frame
+	// and the facts and rules of its mission, as a gnosh session keeps them.
+	if notes, ok := demo.Notes(label, r.ID); ok && demo.Enabled() {
+		if err := driver.Write(filepath.Join(dir, "mem.json"), notes); err != nil {
+			return err
+		}
+	}
 	if err := driver.Write(receipt, r); err != nil {
 		return err
 	}

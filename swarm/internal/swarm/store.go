@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 type Store struct {
@@ -20,6 +21,12 @@ type Store struct {
 	mu       sync.Mutex
 	missions map[string]Mission // published values (including children) are immutable
 	fault    error
+	journal  []JournalEntry // every change, in order; Rev is the index plus one
+	torn     bool           // the journal had a torn tail, cut at load
+	problems []string       // disagreements between the journal and the snapshots at load
+	series   *series
+	observe  func(JournalEntry)
+	now      func() time.Time
 }
 
 type settings struct {
@@ -50,7 +57,7 @@ func Open(dir, engine string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("state directory is locked: %w", err)
 	}
-	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}}
+	s := &Store{dir: dir, lock: lock, missions: map[string]Mission{}, series: newSeries(720), now: time.Now}
 	if err := s.load(engine); err != nil {
 		s.Close()
 		return nil, err
@@ -58,7 +65,16 @@ func Open(dir, engine string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error             { return s.lock.Close() }
+func (s *Store) Close() error { return s.lock.Close() }
+func (s *Store) Dir() string  { return s.dir }
+
+// Observe calls fn after each journal entry is durable, under the store
+// lock: fn must be quick and must not call the store.
+func (s *Store) Observe(fn func(JournalEntry)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observe = fn
+}
 func (s *Store) Project(id string) string { return filepath.Join(s.dir, "projects", id) }
 func (s *Store) Control(id string) string { return filepath.Join(s.dir, "control", id) }
 
@@ -164,11 +180,39 @@ func (s *Store) load(engine string) error {
 		}
 		s.missions[id] = m
 	}
+	return s.loadJournal()
+}
+
+func (s *Store) loadJournal() error {
+	entries, torn, err := loadJournal(filepath.Join(s.dir, journalName))
+	if err != nil {
+		return err
+	}
+	s.journal, s.torn = entries, torn
+	journaled := map[string]bool{}
+	for _, e := range entries {
+		journaled[e.Mission] = true
+		s.series.observe(e, s.journal)
+	}
+	if err := s.importMissions(journaled); err != nil {
+		return err
+	}
+	s.problems = s.verifyJournal()
 	return nil
 }
 
 func (s *Store) put(m Mission) (Mission, error) {
 	m.Status = m.status()
+	var old *Mission
+	if prev, ok := s.missions[m.ID]; ok {
+		old = &prev
+	}
+	// The journal is written ahead of the snapshot: a crash between the two
+	// leaves an entry the doctor reports, never a change the journal lacks.
+	if err := s.appendJournal(diff(old, m)); err != nil {
+		s.fault = fmt.Errorf("append journal: %w", err)
+		return Mission{}, s.fault
+	}
 	err := saveJSON(filepath.Join(s.dir, "missions", m.ID+".json"), m)
 	if err != nil {
 		s.fault = fmt.Errorf("persist mission: %w", err)

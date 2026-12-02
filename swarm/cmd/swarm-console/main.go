@@ -21,6 +21,7 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/console"
 	"github.com/gnosh-ai/gnosh/swarm/internal/daemon"
 	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
+	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
 	"github.com/gnosh-ai/gnosh/swarm/internal/sim"
 )
 
@@ -79,6 +80,9 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	// One in-process ring holds the swarmd, driver and console lines for
+	// the Log view.
+	logs := logring.New(4000)
 	daemonDone := make(chan error, 1)
 	if *data != "" {
 		state, err := filepath.Abs(*data)
@@ -88,7 +92,10 @@ func run() error {
 		if n := len(daemon.Socket(state)); n > 100 {
 			return fmt.Errorf("data directory path too long for a Unix socket (%d bytes); use a shorter path", n)
 		}
-		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second}
+		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second, Log: logs}
+		if *seedDemo {
+			cfg.StuckAfter = demo.StuckAfter
+		}
 		if cfg.Driver == "" {
 			if cfg.Driver, err = os.Executable(); err != nil {
 				return err
@@ -120,7 +127,7 @@ func run() error {
 		}
 	}
 
-	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: console.Loopback(host)})
+	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: console.Loopback(host), Log: logs})
 	if err != nil {
 		return err
 	}

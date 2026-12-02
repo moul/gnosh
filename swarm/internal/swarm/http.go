@@ -9,9 +9,15 @@ import (
 	"net/http"
 )
 
-func API(s *Store, wake func()) http.Handler {
+// API serves the v1 API. in, when not nil, adds the read-only diagnostic
+// routes (journal, state, logs, doctor, metrics, mem).
+func API(s *Store, wake func(), in *Insight) http.Handler {
 	mux := http.NewServeMux()
 	agentapi.Register(mux, s)
+	if in == nil {
+		in = &Insight{}
+	}
+	Diagnostics(mux, s, in)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		_, err := s.List()
 		reply(w, 200, map[string]string{"status": "ok", "version": "v1"}, err)

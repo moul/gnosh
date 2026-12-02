@@ -16,6 +16,9 @@ const paths={
   tree:'<path d="M6 3v13a2 2 0 0 0 2 2h4M6 9h6"/><rect x="13" y="6" width="7" height="5" rx="1"/><rect x="13" y="15" width="7" height="5" rx="1"/>',
   prompt:'<path d="m4 6 5 6-5 6m8 0h8"/>', clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   list:'<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>',
+  mem:'<path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/>', graph:'<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11 16.7 6M7.3 13l9.4 5"/>',
+  history:'<path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 8v4l3 2"/>', log:'<path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>',
+  metrics:'<path d="M4 20V10m5 10V4m5 16v-7m5 7V8"/>', doctor:'<path d="M12 21s-8-4.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 6.5-8 11-8 11zM9 11h6M12 8v6"/>',
   flag:'<path d="M5 21V4m1 1c5-4 7 4 14 0v9c-7 4-9-4-14 0"/>', minus:'<path d="M5 12h14"/>', plus:'<path d="M5 12h14M12 5v14"/>'
 };
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -53,7 +56,13 @@ function renderNav(section) {
   const targets=[
     ["roadmap","Roadmap",["roadmap"]],
     ["mission","Missions",["mission",model.missions.has(lastMission)?lastMission:[...model.missions.keys()][0]]],
-    ["fleet","Fleet",["fleet"]]
+    ["fleet","Fleet",["fleet"]],
+    ["mem","Mem",["mem"]],
+    ["graph","Graph",["graph"]],
+    ["history","History",["history"]],
+    ["log","Log",["log"]],
+    ["metrics","Metrics",["metrics"]],
+    ["doctor","Doctor",["doctor"]]
   ];
   document.getElementById("nav").innerHTML=targets.map(([key,label,route])=>routeLink(route,icon(key)+esc(label)+(key==="fleet"&&activeRuns().length?`<span class="nav-count">${activeRuns().length}</span>`:""),"nav-link"+(section===key?" selected":""),section===key?'aria-current="page"':"")).join("");
 }
