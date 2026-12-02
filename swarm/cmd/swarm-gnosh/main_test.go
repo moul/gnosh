@@ -13,7 +13,8 @@ func TestResultUsage(t *testing.T) {
 		want *autopilot.Usage
 	}{
 		{`{"type":"result","total_cost_usd":0,"usage":{"input_tokens":10055,"output_tokens":23}}`, &autopilot.Usage{Tokens: 10078}},
-		{`{"type":"result","total_cost_usd":0.0125,"usage":{"input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}`, &autopilot.Usage{Tokens: 130, CostMicros: 12500}},
+		{`{"type":"result","total_cost_usd":0.0125,"usage":{"input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}`, &autopilot.Usage{Tokens: 123, CostMicros: 12500}},
+		{`{"type":"result","usage":{"input_tokens":5,"cache_read_input_tokens":-1}}`, nil},
 		{`{"type":"result"}`, &autopilot.Usage{}},
 		{`{"type":"result","usage":{"input_tokens":-1}}`, nil},
 	} {
@@ -24,6 +25,22 @@ func TestResultUsage(t *testing.T) {
 		got := e.usage()
 		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
 			t.Errorf("%s: got %+v, want %+v", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestResultModel(t *testing.T) {
+	for line, want := range map[string]string{
+		`{"model":"a","modelUsage":{"b":{}}}`:         "a",
+		`{"modelUsage":{"llms/q":{"inputTokens":3}}}`: "llms/q",
+		`{"modelUsage":{"x":{},"y":{}}}`:              "",
+	} {
+		var e resultEvent
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.model(); got != want {
+			t.Errorf("%s: got %q, want %q", line, got, want)
 		}
 	}
 }

@@ -110,6 +110,9 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	name := "swarm-" + j.Key
 	r := swarm.Report{Key: j.Key, ID: j.SessionID}
 	if verb == "ensure" {
+		if err := checkout(j.Project, j.Mission); err != nil {
+			return r, fmt.Errorf("mission checkout: %w", err)
+		}
 		id, err := launch(j, name)
 		if err != nil {
 			return r, err
@@ -162,12 +165,13 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 }
 
 type resultEvent struct {
-	Type    string  `json:"type"`
-	Session string  `json:"session_id"`
-	Text    string  `json:"result"`
-	IsError *bool   `json:"is_error"`
-	Model   string  `json:"model"`
-	CostUSD float64 `json:"total_cost_usd"`
+	Type    string                     `json:"type"`
+	Session string                     `json:"session_id"`
+	Text    string                     `json:"result"`
+	IsError *bool                      `json:"is_error"`
+	Model   string                     `json:"model"`
+	Models  map[string]json.RawMessage `json:"modelUsage"`
+	CostUSD float64                    `json:"total_cost_usd"`
 	Usage   struct {
 		Input       int64 `json:"input_tokens"`
 		Output      int64 `json:"output_tokens"`
@@ -176,11 +180,35 @@ type resultEvent struct {
 	} `json:"usage"`
 }
 
-// usage is the attempt receipt the autopilot budgets count: every token the
-// turn consumed, cached or not, and its reported cost in millionths of USD.
+// tokenLine is the usage breakdown appended to a successful attempt's text.
+func (e resultEvent) tokenLine() string {
+	u := e.Usage
+	return fmt.Sprintf("Tokens: %d fresh (input %d, output %d, cache writes %d), %d cache reads not counted.",
+		u.Input+u.Output+u.CacheCreate, u.Input, u.Output, u.CacheCreate, u.CacheRead)
+}
+
+// model is the result's model, or the only model its modelUsage names.
+func (e resultEvent) model() string {
+	if e.Model != "" || len(e.Models) != 1 {
+		return e.Model
+	}
+	for name := range e.Models {
+		return name
+	}
+	return ""
+}
+
+// usage is the attempt receipt the autopilot budgets count: the tokens the
+// model processed fresh (input, output and cache writes) and the reported cost
+// in millionths of USD. Prompt-cache reads are left out: a tool-using session
+// re-serves its whole prefix every turn, so counting them would bill one
+// 15k-token context twenty times; tokenLine reports them beside the total.
 func (e resultEvent) usage() *autopilot.Usage {
 	u := e.Usage
-	tokens := u.Input + u.Output + u.CacheCreate + u.CacheRead
+	if u.CacheRead < 0 {
+		return nil
+	}
+	tokens := u.Input + u.Output + u.CacheCreate
 	cost := int64(e.CostUSD*1e6 + 0.5)
 	if tokens < 0 || cost < 0 {
 		return nil
@@ -220,7 +248,7 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 		// The same attempt record as the simulator's: output, exit code,
 		// outcome, and the engine version and model that ran it.
 		code := 0
-		r.Model, r.EngineVersion = event.Model, engineVersion()
+		r.Model, r.EngineVersion = event.model(), engineVersion()
 		r.Usage = event.usage()
 		if *event.IsError {
 			code = 1
@@ -230,7 +258,11 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 		} else {
 			r.Status, r.Outcome = swarm.Succeeded, swarm.OutcomeSucceeded
 			r.Text = event.Text
-			r.Output = &swarm.Output{Text: event.Text}
+			if sum := checkoutSummary(j.Project); sum != "" {
+				r.Text += "\n\n" + sum
+			}
+			r.Text += "\n" + event.tokenLine()
+			r.Output = &swarm.Output{Text: r.Text}
 		}
 		r.ExitCode = &code
 	}
