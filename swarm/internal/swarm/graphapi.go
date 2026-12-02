@@ -15,18 +15,19 @@ const Unstamped = "unstamped"
 // VersionStat summarises the attempts run under one build, engine version
 // and model, so a metric compares across versions.
 type VersionStat struct {
-	Build         string  `json:"build"`
-	Engine        string  `json:"engine,omitempty"`
-	EngineVersion string  `json:"engine_version,omitempty"`
-	Model         string  `json:"model,omitempty"`
-	First         string  `json:"first_at"`
-	Attempts      int     `json:"attempts"`
-	Succeeded     int     `json:"succeeded"`
-	Failed        int     `json:"failed"`
-	Retried       int     `json:"retried"`
-	MeanSeconds   float64 `json:"mean_seconds"`
-	P50Seconds    float64 `json:"p50_seconds"`
-	ToolCalls     int     `json:"tool_calls"`
+	Build            string  `json:"build"`
+	Engine           string  `json:"engine,omitempty"`
+	EngineVersion    string  `json:"engine_version,omitempty"`
+	Model            string  `json:"model,omitempty"`
+	First            string  `json:"first_at"`
+	Attempts         int     `json:"attempts"`
+	Succeeded        int     `json:"succeeded"`
+	Failed           int     `json:"failed"`
+	Retried          int     `json:"retried"`
+	MeanSeconds      float64 `json:"mean_seconds"`
+	P50Seconds       float64 `json:"p50_seconds"`
+	ToolCalls        int     `json:"tool_calls"`
+	ToolCallAttempts int     `json:"tool_call_attempts"`
 }
 
 // Versions groups the finished attempts by version stamp, oldest first.
@@ -62,8 +63,9 @@ func (s *Store) Versions() []VersionStat {
 		default:
 			st.Failed++
 		}
-		if a.Output != nil {
-			st.ToolCalls += len(a.Output.ToolCalls)
+		if count, ok := a.Output.toolCalls(); ok {
+			st.ToolCallAttempts++
+			st.ToolCalls += count
 		}
 		durations[k] = append(durations[k], a.Duration)
 	}

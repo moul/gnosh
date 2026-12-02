@@ -112,20 +112,35 @@ function workIndex(){
       if(f)(f.results??=[]).push(result);
     }
   }
+  const projectHrefs=new Map(projectNodes.map(n=>[n.id,n.href]));
+  const projectHref=id=>projectHrefs.get(id)||missionHref(id);
+  const members=new Map(roadmapGoals.map(g=>[g.href,new Set(g.raw.missions||[])]));
+  for(const g of projectNodes){
+    if(g.type==="Goal")members.set(g.href,new Set((g.raw.requires||[]).map(r=>r.mission)));
+  }
+  for(const m of model.missions.values()){
+    const [kind,project,id]=(m.caused_by?.node||"").split("/");
+    if(kind==="goal"&&project===PROJECT)members.get(projectNodeHref(id))?.add(m.id);
+  }
+  for(const e of projectGraph?.edges||[]){
+    if(e.removed_rev)continue;
+    const goal=members.get(projectHref(e.from));
+    if(goal&&model.missions.has(e.to))goal.add(e.to);
+    else edge(projectHref(e.to),projectHref(e.from),"depends");
+  }
   for(const g of goals){
     edge(roadmap.href,g.href,"contains");
+    for(const id of members.get(g.href))edge(g.href,missionHref(id),"contains");
     if(!roadmapGoals.includes(g))continue;
-    for(const id of g.raw.missions||[])edge(g.href,missionHref(id),"contains");
     for(const id of g.raw.requires||[]){
       edge(roadmapHref(id),g.href,"depends");
       const parent=model.objectives.get(id);
       for(const a of parent?.missions||[])for(const b of g.raw.missions||[])edge(missionHref(a),missionHref(b),"depends");
     }
   }
-  const projectHrefs=new Map(projectNodes.map(n=>[n.id,n.href]));
-  const projectHref=id=>projectHrefs.get(id)||missionHref(id);
-  for(const e of projectGraph?.edges||[]){
-    if(!e.removed_rev)edge(projectHref(e.to),projectHref(e.from),"depends");
+  for(const m of model.missions.values()){
+    const href=missionHref(m.id);
+    if(!(incoming.get(href)||[]).some(e=>e.kind==="contains"))edge(roadmap.href,href,"contains");
   }
   cachedWork={model,projectGraph,projectNodes,roadmapGoals,cursor:model.cursor,attempts,focus,nodes,edges,incoming,outgoing,goals,roadmap,programme};
   return cachedWork;

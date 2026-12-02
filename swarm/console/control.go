@@ -18,6 +18,8 @@ import (
 // Both the project and daemon-wide endpoints return the effective mode and
 // their own human queue. Legacy daemons can report a state or pause bit.
 type controlStatus struct {
+	Limits         *autopilot.Limits            `json:"limits,omitempty"`
+	Today          *autopilot.Usage             `json:"usage_today,omitempty"`
 	State          string                       `json:"state"`
 	Mode           string                       `json:"mode,omitempty"`
 	Reason         string                       `json:"reason,omitempty"`
@@ -50,7 +52,7 @@ func controlRoutes(mux *http.ServeMux, base string, client *http.Client, get get
 		role := access.resolve(r).Role
 		status.ControlEnabled = client != nil && role == "admin" && status.Mode != ""
 		status.Role = ""
-		if access.header != "" {
+		if role == "viewer" || access.header != "" {
 			status.Role = role
 		}
 		w.Header().Set("Content-Type", "application/json")

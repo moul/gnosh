@@ -83,11 +83,12 @@ type ToolCall struct {
 // Output is what an attempt produced. A driver may report it in full; the
 // store keeps it bounded.
 type Output struct {
-	Text      string     `json:"text,omitempty"`
-	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
-	Stdout    string     `json:"stdout,omitempty"`
-	Stderr    string     `json:"stderr,omitempty"`
-	Truncated bool       `json:"truncated,omitempty"`
+	ToolCallCount *int       `json:"tool_call_count,omitempty"` // total, including calls beyond the detail limit
+	Text          string     `json:"text,omitempty"`
+	ToolCalls     []ToolCall `json:"tool_calls,omitzero"`
+	Stdout        string     `json:"stdout,omitempty"`
+	Stderr        string     `json:"stderr,omitempty"`
+	Truncated     bool       `json:"truncated,omitempty"`
 }
 
 const (
@@ -104,12 +105,28 @@ func clip(s string, n int, cut *bool) string {
 	return strings.ToValidUTF8(s[:n], "")
 }
 
+// toolCalls distinguishes an unreported count from an explicitly empty list.
+func (o *Output) toolCalls() (int, bool) {
+	if o == nil {
+		return 0, false
+	}
+	if o.ToolCallCount != nil && *o.ToolCallCount >= 0 {
+		return max(*o.ToolCallCount, len(o.ToolCalls)), true
+	}
+	return len(o.ToolCalls), o.ToolCalls != nil
+}
+
 // bounded returns a copy of o within the store's limits, text defaulting
 // to the report's text.
 func bounded(o *Output, text string) *Output {
 	out := Output{}
 	if o != nil {
 		out = *o
+		if count, ok := o.toolCalls(); ok {
+			out.ToolCallCount = &count
+		} else {
+			out.ToolCallCount = nil
+		}
 		out.ToolCalls = nil
 		for i, c := range o.ToolCalls {
 			if i == outputCallLimit {
@@ -128,7 +145,7 @@ func bounded(o *Output, text string) *Output {
 	out.Text = clip(out.Text, outputStreamLimit, &out.Truncated)
 	out.Stdout = clip(out.Stdout, outputStreamLimit, &out.Truncated)
 	out.Stderr = clip(out.Stderr, outputStreamLimit, &out.Truncated)
-	if out.Text == "" && out.Stdout == "" && out.Stderr == "" && len(out.ToolCalls) == 0 {
+	if out.Text == "" && out.Stdout == "" && out.Stderr == "" && out.ToolCallCount == nil {
 		return nil
 	}
 	return &out

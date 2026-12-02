@@ -85,8 +85,8 @@ func TestExportIsSelfContained(t *testing.T) {
 }
 
 func TestProjectDaemon(t *testing.T) {
-	missions := []daemonMission{{ID: "m", Revision: 3, Actions: []daemonAction{
-		{ID: "brief", Kind: "input", Status: "pending"},
+	missions := []daemonMission{{ID: "m", Title: "Project brief", Revision: 3, Actions: []daemonAction{
+		{ID: "brief", Title: "Gather requirements", Kind: "input", Status: "pending"},
 		{ID: "brief/check", Kind: "gnosh", Status: "succeeded", Depends: []string{"brief"}, RunKey: "k", Session: "s", Started: 1, Ended: 2, Proof: &struct{ Text, SHA256 string }{"done", "ab"}},
 	}}}
 	events := projectDaemon(missions, roadmapMetadata{})
@@ -96,6 +96,9 @@ func TestProjectDaemon(t *testing.T) {
 			t.Fatalf("sequence %d at %d", e.Seq, i)
 		}
 		kinds[e.Kind]++
+		if (e.Kind == "mission" && e.Title != "Project brief") || (e.Kind == "frame" && e.ID == "brief" && e.Title != "Gather requirements") {
+			t.Errorf("missing title: %+v", e)
+		}
 		if e.Kind == "frame" && e.ID == "brief/check" && e.Parent != "brief" {
 			t.Fatalf("parent not derived from path: %+v", e)
 		}

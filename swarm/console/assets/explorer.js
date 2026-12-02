@@ -5,18 +5,19 @@ function graphScene(parts=readRoute()){
   const w=workIndex(),href=hash(...parts),item=w.nodes.get(href);
   if(!item)return {up:programmeHref(),nodes:[],edges:[],crumbs:[],level:"Graph"};
   const m=item.m;
-  const goal=m?w.goals.find(g=>(g.raw.missions||[]).includes(m.id)):item.type==="Goal"?item:null;
+  const parent=m&&(w.incoming.get(missionHref(m.id))||[]).find(e=>e.kind==="contains");
+  const goal=parent?w.nodes.get(parent.from):item.type==="Goal"?item:null;
   const crumbs=[w.programme];
   if(item!==w.programme)crumbs.push(w.roadmap);
-  if(goal)crumbs.push(goal);
+  if(goal?.type==="Goal")crumbs.push(goal);
   if(m)crumbs.push(w.nodes.get(missionHref(m.id)));
   if(item.f)crumbs.push(w.nodes.get(frameHref(m.id,item.f.id)));
   if(!crumbs.includes(item))crumbs.push(item);
   let nodes=[];
-  if(item===w.programme)nodes=[w.roadmap,...w.goals];
+  const missions=entries(model.missions).map(m=>w.nodes.get(missionHref(m.id)));
+  if(item===w.programme)nodes=[w.roadmap,...w.goals,...missions];
   else if(item===w.roadmap){
-    const missions=entries(model.missions);
-    nodes=[...w.projectNodes,...missions.map(m=>w.nodes.get(missionHref(m.id)))];
+    nodes=[...w.roadmapGoals,...w.projectNodes,...missions];
   }
   else if(w.roadmapGoals.includes(item))nodes=[item,...(item.raw.missions||[]).map(id=>w.nodes.get(missionHref(id))).filter(Boolean)];
   else if(item.type==="Mission")nodes=[...w.nodes.values()].filter(n=>n.m===m&&["Todo","Gate","Human action","Observation","Decision"].includes(n.type));
@@ -26,7 +27,7 @@ function graphScene(parts=readRoute()){
   }
   const visible=new Set(nodes.map(n=>n.href));
   let edges=w.edges.filter(e=>visible.has(e.from)&&visible.has(e.to));
-  if(item===w.programme)edges=edges.filter(e=>e.kind!=="contains"||!(w.incoming.get(e.to)||[]).some(a=>a.kind==="depends"&&visible.has(a.from)));
+  if(item===w.programme)edges=edges.filter(e=>e.from!==w.roadmap.href||!(w.incoming.get(e.to)||[]).some(a=>a.kind==="depends"&&visible.has(a.from)));
   return {item,nodes,edges,crumbs,up:crumbs.at(-2)?.href||programmeHref(),level:item.type};
 }
 // Place a DAG in dependency order. A layer is centred on the widest row.
@@ -164,7 +165,7 @@ function mapPanel(n){
   const why=n.why||(cause?w.nodes.get(cause.from)?.why:"")||n.m?.brief||"No reason recorded.";
   return `<aside class="node-panel" id="node-panel" data-keep-scroll aria-label="Node details">
     <div class="detail-cap"><span>${icon(typeIcon[n.type],15)} ${esc(n.type)} details</span><button class="tool-square" data-map="details" aria-label="Close node details">${icon("drop",16)}</button></div>
-    <h2>${esc(n.title)}</h2><code>${esc(n.id)}</code><dl class="facts"><dt>State</dt><dd>${workChip(n)}</dd>${n.score?`<dt>Score</dt><dd>${esc(n.score.value)} ${esc(n.score.metric||"")}</dd>`:""}${n.owner?`<dt>Owner</dt><dd>${esc(n.owner)}</dd>`:""}${Number.isFinite(n.duration)?`<dt>Duration</dt><dd>${fmtSeconds(n.duration)}</dd>`:""}</dl>
+    <h2>${esc(n.title)}</h2><code>${esc(n.id)}</code><dl class="facts"><dt>State</dt><dd>${workChip(n)}</dd>${n.a?`<dt>Tokens</dt><dd>${attemptTokens(n.a)}</dd>`:""}${n.score?`<dt>Score</dt><dd>${esc(n.score.value)} ${esc(n.score.metric||"")}</dd>`:""}${n.owner?`<dt>Owner</dt><dd>${esc(n.owner)}</dd>`:""}${Number.isFinite(n.duration)?`<dt>Duration</dt><dd>${fmtSeconds(n.duration)}</dd>`:""}</dl>
     <h3>Why</h3><p>${esc(why)}</p>${originLink(n.caused_by)}${cause?outlineLink(cause.from,w.nodes.get(cause.from).title):""}
     <h3>Output</h3>${evidence.map(([label,body])=>`<strong class="output-label">${esc(label)}</strong><pre>${esc(body)}</pre>`).join("")||"<p>No output recorded.</p>"}
     ${related.length?`<h3>Related nodes</h3><ul>${related.map(([href,label])=>`<li><a href="${esc(href)}"><small>${esc(label)}</small>${esc(w.nodes.get(href).title)} ${icon("chevron",12)}</a></li>`).join("")}</ul>`:""}</aside>`;
@@ -212,7 +213,14 @@ function graphControl(action){
     camera.k=Math.min(1.45,clampZoom(Math.min((w-26)/l.w,(h-(camera.panel&&l.portrait?72:100))/l.h)));
     camera.x=(w-l.w*camera.k)/2;camera.y=(h-l.h*camera.k)/2;
     paintCamera();
-  }else zoomAt(action==="in"?1.25:.8,w/2,h/2);
+  }else{
+    // Keep the centre of the visible stage fixed, including after scrolling.
+    const box=svg.getBoundingClientRect();
+    const cx=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
+    const cy=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
+    const centre=new DOMPoint(cx,cy).matrixTransform(svg.getScreenCTM().inverse());
+    zoomAt(action==="in"?1.25:.8,centre.x,centre.y);
+  }
 }
 function searchMap(){
   const input=document.getElementById("map-search"),box=document.getElementById("map-results");

@@ -59,13 +59,13 @@ function runStatus(running){
   const bars=bins.map((n,i)=>`<rect x="${i*5}" y="${29-25*n/max}" width="3" height="${1+25*n/max}" rx="1"/>`).join("");
   return `<section class="status-banner"><div class="status-main"><div class="status-symbol">${icon(title==="Paused"?"pause":running?"pulse":"signal",29)}</div><div><div class="banner-label">Swarm status</div><strong>${esc(title)}</strong><small>${esc(caption)}</small></div></div>
     ${events.length?`<div class="activity-signal"><svg viewBox="0 0 160 32" aria-label="Events per 30 seconds">${bars}</svg><small>Event activity · 16 min</small></div>`:""}
-    <div class="control-wrap"><button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button>
+    <div class="control-wrap">${viewer?"":`<button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button>`}
     ${status.role==="admin"&&status.control_enabled?`<button class="control-btn" data-intent="step" ${disabled||status.state==="step"?"disabled":""}>Step ${scopeLabel}</button>`:""}
     <small id="control-note" role="status" ${viewer?'class="readonly-badge"':""}>${esc(viewer?"read-only":controlMessage||(!status.control_enabled?"Read-only control":inherited?"Paused across projects":"Project control"))}</small></div></section>`;
 }
 document.addEventListener("click",async e=>{
   const button=e.target.closest("button[data-intent],button[data-decision]");
-  if(!button||button.disabled||postingControl||offline||!online||!insight.data.overview?.status.control_enabled)return;
+  if(!button||button.disabled||postingControl||offline||!online||insight.data.overview?.status.role==="viewer"||!insight.data.overview?.status.control_enabled)return;
   let path=apiURL("/console/v1/autopilot/control"),body={action:button.dataset.intent};
   if(button.dataset.decision){
     const message=window.prompt(button.dataset.decision==="done"?"Completion note (optional)":"Review comment");
@@ -111,7 +111,9 @@ function gateCard(){
     return list.map(h=>{
       const graph=frameHref(h.mission,h.id);
       const href=h.href||(h.project&&h.project!==PROJECT?"/p/"+encodeURIComponent(h.project)+"/"+graph:graph);
-      const link=`<a class="gate-row" href="${esc(href)}"><div><strong>${esc(h.prompt||h.id)}</strong><small>${esc([h.project,h.mission,h.kind].filter(Boolean).join(" · "))}</small></div>${icon("chevron",16)}</a>`;
+      const mission=(!h.project||h.project===PROJECT)?model.missions.get(h.mission):null;
+      const title=gateTitle(h.prompt,h.id,mission,h.mission);
+      const link=`<a class="gate-row" href="${esc(href)}"><div><strong>${esc(title)}</strong><small>${esc([h.project,h.mission,h.kind].filter(Boolean).join(" · "))}</small></div>${icon("chevron",16)}</a>`;
       if(status?.role!=="admin"||!status.control_enabled)return link;
       const base=h.project?"/console/v1/p/"+encodeURIComponent(h.project)+"/":apiURL("/console/v1/");
       const node=[h.mission,...h.id.split("/")].map(encodeURIComponent).join("/");
@@ -135,13 +137,23 @@ function eventRows(events){
     return `<a class="event-row" href="${esc(hash("timeline",f.key))}"><time>${esc(stamp(f.at))}</time><span class="event-kind">${esc(f.kind)}</span><div><strong>${esc(f.title)}</strong><small>${esc(f.why)}${f.cause?" · "+esc(originLabel(f.cause)):""}</small></div>${icon("chevron",13)}</a>`;
   }).join("");
 }
+function tokenBudget(){
+  const status=insight.data.overview?.status;
+  if(!PROJECT||(!status?.limits&&!status?.usage_today))return "";
+  const number=n=>n.toLocaleString("en-US");
+  const limit=usage=>usage?(usage.tokens?number(usage.tokens):"Unlimited"):"n/a";
+  const used=status.usage_today?number(status.usage_today.tokens??0):"n/a";
+  return `<section class="work-card">${workHeading("metrics","Project tokens")}<div class="field-grid">
+    <div><span class="field-label">Used today (UTC) / daily budget</span><strong>${used} / ${limit(status.limits?.per_day)}</strong></div>
+    <div><span class="field-label">Per-mission budget</span><strong>${limit(status.limits?.per_mission)}</strong></div></div></section>`;
+}
 function overviewView(){
   if(PROJECT && !offline && !insight.data.overview){
     return hero("Control room","")+(insight.error.overview?"<!--error-->":loading("project status"));
   }
   const events=workEvents(),runs=activeRuns(),last=events.at(-1);
   return `<div class="page-title"><div><div class="overline">${icon("overview",13)} ${esc(PROJECT||model.roadmap.id||"Swarm programme")}</div><h1>Control room</h1></div><span class="page-date">${esc(dateLabel(last?.at))}${last?.at?" · UTC":""}</span></div>
-    ${runStatus(runs.length)}<div class="home-grid">${goalCard()}<div class="queue-column">${runningCard(runs)}${gateCard()}</div></div>
+    ${runStatus(runs.length)}<div class="home-grid">${goalCard()}<div class="queue-column">${runningCard(runs)}${gateCard()}</div></div>${tokenBudget()}
     <section class="work-card recent-card">${workHeading("history","Recent events",outlineLink(hash("timeline"),"Timeline"))}${eventRows(events.slice(-3).reverse())||empty(mxJournal.error?"Journal unavailable.":"No events recorded.")}</section>`;
 }
 function timelineElements(events,idx){
@@ -153,43 +165,37 @@ function timelineElements(events,idx){
       return `<a href="${esc(hash("timeline",x.key))}" ${idx===start+i?'aria-current="step"':""}><time>${esc(stamp(x.at))}</time><span>${esc(x.title)}</span><small>#${esc(x.key)}</small></a>`;
     }).join("")}</div>`;
 }
+let displayedEvents=[];
 function timelineView(parts){
   const events=timelineEvents(),last=events.at(-1);
+  displayedEvents=events;
   const head=`<div class="page-title"><div><div class="overline">${icon("clock",13)} Journal</div><h1>Timeline</h1></div>${parts[1]?outlineLink(hash("timeline"),"Follow latest"):'<span class="page-date">Following latest</span>'}</div>`;
   if(!last)return head+empty(mxJournal.error?"Journal unavailable.":"No events recorded.");
   const idx=parts[1]?events.findIndex(e=>String(e.rev||e.seq)===parts[1]):events.length-1;
   if(idx<0)return head+empty("This event is outside the loaded journal.");
   const times=events.map(e=>Date.parse(e.at));
   const first=Math.min(...times),span=Math.max(1,Math.max(...times)-first);
-  // Backdated notes and scores keep their journal order. In that case the
-  // slider follows revisions, so every event remains reachable.
-  const byTime=times.every((t,i)=>!i||t>times[i-1]);
   const ticks=Array(80).fill(0);
   for(const at of times)ticks[Math.max(0,Math.min(79,Math.floor(80*(at-first)/span)))]++;
   const peak=Math.max(1,...ticks);
   const bins=ticks.map((v,i)=>`<rect x="${i*5}" y="${27-24*v/peak}" width="3" height="${1+24*v/peak}" rx="1"/>`).join("");
   return head+`<section class="work-card timeline-card">${workHeading("history","Event sequence",quantity(events.length))}
-    <div class="time-control"><div class="time-label"><time>${esc(dateLabel(last.at))} · UTC</time><b id="time-index">Event ${idx+1} / ${events.length}</b></div>
+    <div class="time-control"><div class="time-label"><time id="time-date">${esc(dateLabel(events[idx].at))} · UTC</time><b id="time-index">Event ${idx+1} / ${events.length}</b></div>
     <svg viewBox="0 0 400 30" preserveAspectRatio="none" aria-label="Events by time">${bins}</svg>
-    <input id="time-scrub" type="range" min="0" data-by-time="${byTime}" max="${byTime?span:events.length-1}" value="${byTime?times[idx]-first:idx}" aria-label="Scrub event sequence" aria-valuetext="${esc(stamp(events[idx].at))}">
+    <input id="time-scrub" type="range" min="0" max="${events.length-1}" value="${idx}" aria-label="Scrub event sequence" aria-valuetext="${esc(stamp(events[idx].at))}">
     <div class="time-label"><time>${esc(stamp(events[0].at))}</time><div><button data-time="-1" aria-label="Previous event" ${idx===0?"disabled":""}>←</button><button data-time="1" aria-label="Next event" ${idx===events.length-1?"disabled":""}>→</button></div><time>${esc(stamp(last.at))}</time></div></div>
     <div id="moment">${timelineElements(events,idx)}</div></section>`;
 }
 // Keep the range element under the finger while updating the deep link.
 document.addEventListener("input",e=>{
   if(e.target.id!=="time-scrub")return;
-  const events=timelineEvents();
-  let idx=Number(e.target.value);
-  if(e.target.dataset.byTime==="true"){
-    const target=Date.parse(events[0].at)+idx;
-    let lo=0,hi=events.length-1;
-    while(lo<hi){const mid=Math.floor((lo+hi)/2);if(Date.parse(events[mid].at)<target)lo=mid+1;else hi=mid}
-    idx=lo>0&&target-Date.parse(events[lo-1].at)<Date.parse(events[lo].at)-target?lo-1:lo;
-  }
+  const events=displayedEvents;
+  const idx=Number(e.target.value);
   const item=events[idx];
   history.replaceState(null,"",hash("timeline",String(item.rev||item.seq)));
   document.getElementById("moment").innerHTML=timelineElements(events,idx);
   document.getElementById("time-index").textContent=`Event ${idx+1} / ${events.length}`;
+  document.getElementById("time-date").textContent=dateLabel(item.at)+" · UTC";
   e.target.setAttribute("aria-valuetext",stamp(item.at));
   document.querySelector('[data-time="-1"]').disabled=idx===0;
   document.querySelector('[data-time="1"]').disabled=idx===events.length-1;
@@ -204,7 +210,7 @@ document.addEventListener("keydown",e=>{
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-time]");
   if(!b)return;
-  const events=timelineEvents(),key=readRoute()[1];
+  const events=displayedEvents,key=readRoute()[1];
   const idx=key?events.findIndex(e=>String(e.rev||e.seq)===key):events.length-1;
   const next=events[idx+Number(b.dataset.time)];
   if(next)location.hash=hash("timeline",String(next.rev||next.seq));

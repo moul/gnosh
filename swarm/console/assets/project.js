@@ -60,13 +60,16 @@ const verColors=["#3b82f6","#f59e0b","#10b981","#ef4444","#8b5cf6","#06b6d4","#e
 function scoreChart(scores){
   if(!scores||!scores.length)return `<p class="muted">No score recorded yet.</p>`;
   const vers=[...new Set(scores.map(s=>s.version))],color=v=>verColors[vers.indexOf(v)%verColors.length];
-  const W=520,H=150,P=28,xs=scores.map(s=>Date.parse(s.at)),ys=scores.map(s=>s.value);
-  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(0,...ys),y1=Math.max(...ys)||1;
-  const X=t=>P+(x1===x0?(W-2*P)/2:(t-x0)/(x1-x0)*(W-2*P)),Y=v=>H-P-(v-y0)/(y1-y0||1)*(H-2*P);
-  const line=scores.map((s,i)=>`${i?"L":"M"}${X(xs[i]).toFixed(1)} ${Y(s.value).toFixed(1)}`).join("");
-  const dots=scores.map((s,i)=>`<circle cx="${X(xs[i]).toFixed(1)}" cy="${Y(s.value).toFixed(1)}" r="4" fill="${color(s.version)}"><title>${esc(`${s.value}${s.metric?" "+s.metric:""} by ${s.version} at ${stamp(s.at)}`)}</title></circle>`).join("");
+  const P=28,H=150,slot=Math.max(68,...vers.map(v=>v.length*8+16)),W=Math.max(360,2*P+slot*vers.length);
+  const ys=scores.map(s=>s.value),y0=Math.min(0,...ys),y1=Math.max(0,...ys);
+  const X=v=>P+(vers.indexOf(v)+.5)*(W-2*P)/vers.length;
+  const Y=v=>H-P-(v-y0)/(y1-y0||1)*(H-2*P);
+  const latest=new Map(scores.map(s=>[s.version,s.value]));
+  const line=vers.map((v,i)=>`${i?"L":"M"}${X(v)} ${Y(latest.get(v))}`).join("");
+  const labels=vers.map(v=>`<text class="s" text-anchor="middle" x="${X(v)}" y="${H-8}">${esc(v)}</text>`).join("");
+  const dots=scores.map(s=>`<circle cx="${X(s.version)}" cy="${Y(s.value)}" r="4" fill="${color(s.version)}"><title>${esc(`${s.value}${s.metric?" "+s.metric:""} by ${s.version} at ${stamp(s.at)}`)}</title></circle>`).join("");
   const by=vers.map(v=>{const pts=scores.filter(s=>s.version===v),mean=pts.reduce((a,s)=>a+s.value,0)/pts.length;return `<tr><td><span class="ver-dot" style="background:${color(v)}"></span><a href="${esc(hash("versions",v))}"><code>${esc(v)}</code></a></td><td>${pts.length}</td><td>${mean.toFixed(3)}</td><td>${pts[pts.length-1].value}</td></tr>`}).join("");
-  return `<svg class="score-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Score over time, coloured by version"><line class="axis" x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}"/><text class="s" x="${P}" y="${P-10}">${esc(String(y1))}</text><text class="s" x="${P}" y="${H-8}">${esc(stamp(scores[0].at))}</text><path class="score-line" d="${line}"/>${dots}</svg><table class="data"><thead><tr><th>Version</th><th>Scores</th><th>Mean</th><th>Latest</th></tr></thead><tbody>${by}</tbody></table>`;
+  return `<div class="score-plot"><svg class="score-chart" style="min-width:${slot*vers.length}px" viewBox="0 0 ${W} ${H}" role="img" aria-label="Goal scores by version"><line class="axis" x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}"/><text class="s" x="${P}" y="${P-10}">${esc(String(y1))}</text>${labels}<path class="score-line" d="${line}"/>${dots}</svg></div><table class="data"><thead><tr><th>Version</th><th>Scores</th><th>Mean</th><th>Latest</th></tr></thead><tbody>${by}</tbody></table>`;
 }
 function notesView(){
   const g=projectGraph,head=hero("Notes and goals","Notes are steps no driver runs: manual work, facts done outside, post-its. Goals derive their state from what they depend on; a goal's score is charted per version.",`<a class="text-link" href="${esc(hash("replay"))}">Replay the graph</a>`)+"<!--error-->";
@@ -145,7 +148,12 @@ function versionsView(parts){
   const d=insight.data.versions,head=hero("Versions","Every journal entry, run and attempt records the swarm build, driver, engine and model that produced it. Compare what each version cost and achieved; pick one to filter.")+"<!--error-->";
   if(!d)return head+loading("the versions");
   const pct=(a,b)=>b?Math.round(100*a/b)+"%":"n/a";
-  const rows=d.versions.map(v=>`<tr class="kb-row${v.build===d.build?" kb-focus":""}"><td><a href="${esc(hash("versions",v.build))}"><code>${esc(v.build)}</code></a>${v.build===d.current?` <span class="chip active">running</span>`:""}</td><td>${esc(v.engine||"")} ${v.engine_version?`<code>${esc(v.engine_version)}</code>`:""}</td><td>${v.model?`<code>${esc(v.model)}</code>`:""}</td><td>${v.attempts}</td><td>${pct(v.succeeded,v.attempts)}</td><td>${v.retried}</td><td>${v.failed}</td><td>${v.mean_seconds}s</td><td>${v.p50_seconds}s</td><td>${v.attempts?(v.tool_calls/v.attempts).toFixed(1):"0"}</td></tr>`).join("");
+  const callsPerAttempt=v=>{
+    // Older daemons only sent a total and used zero for missing telemetry.
+    const reported=v.tool_call_attempts??(v.tool_calls>0?v.attempts:0);
+    return reported?(v.tool_calls/reported).toFixed(1):"n/a";
+  };
+  const rows=d.versions.map(v=>`<tr class="kb-row${v.build===d.build?" kb-focus":""}"><td><a href="${esc(hash("versions",v.build))}"><code>${esc(v.build)}</code></a>${v.build===d.current?` <span class="chip active">running</span>`:""}</td><td>${esc(v.engine||"")} ${v.engine_version?`<code>${esc(v.engine_version)}</code>`:""}</td><td>${v.model?`<code>${esc(v.model)}</code>`:""}</td><td>${v.attempts}</td><td>${pct(v.succeeded,v.attempts)}</td><td>${v.retried}</td><td>${v.failed}</td><td>${v.mean_seconds}s</td><td>${v.p50_seconds}s</td><td>${callsPerAttempt(v)}</td></tr>`).join("");
   let body=`<section class="panel"><div class="panel-head"><h2>${icon("metrics",16)}By version</h2><span class="muted">this daemon: <code>${esc(d.current)}</code></span></div>${d.versions.length?`<div class="table-wrap"><table class="data"><thead><tr><th>Build</th><th>Engine</th><th>Model</th><th>Attempts</th><th>Succeeded</th><th>Retried</th><th>Failed</th><th>Mean</th><th>p50</th><th>Tool calls per attempt</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty("No finished attempt yet.")}</section>`;
   if(d.build&&d.att)body+=`<section class="panel"><div class="panel-head"><h2>${icon("history",16)}Attempts of <code>${esc(d.build)}</code></h2><a class="text-link" href="${esc(hash("versions"))}">Clear the filter</a></div>${attemptTable(d.att.attempts||[])}</section>`;
   if(d.build&&d.hist)body+=`<section class="panel"><div class="panel-head"><h2>${icon("history",16)}Journal entries of <code>${esc(d.build)}</code></h2><span class="muted">${(d.hist.entries||[]).length} shown</span></div><ol class="tl-list">${(d.hist.entries||[]).slice(-200).reverse().map(e=>`<li><a href="${esc(hash("history",e.mission||"all",String(e.rev)))}"><time title="${esc(e.at)}">${esc(stamp(e.at))}</time><span>rev ${e.rev} ${esc(e.kind)} ${esc(e.mission||e.node||"")}${e.action?"/"+esc(e.action):""} ${esc(e.to||"")}</span></a></li>`).join("")}</ol></section>`;

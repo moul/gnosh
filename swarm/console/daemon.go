@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 type daemonAction struct {
 	autopilot.Origin
+	Title        string                         `json:"title"`
 	WaitingSince string                         `json:"waiting_since"`
 	ID           string                         `json:"id"`
 	Kind         string                         `json:"kind"`
@@ -33,6 +35,7 @@ type daemonAction struct {
 }
 type daemonMission struct {
 	autopilot.Origin
+	Title    string         `json:"title"`
 	Status   string         `json:"status"`
 	ID       string         `json:"id"`
 	Revision uint64         `json:"revision"`
@@ -128,9 +131,7 @@ func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 			out = append(out, event{Synthetic: true, ID: m.ID, Kind: "objective", Title: m.ID, Missions: []string{m.ID}})
 		}
 		label := labels[m.ID]
-		if label.Title == "" {
-			label.Title = m.ID
-		}
+		label.Title = cmp.Or(label.Title, m.Title, m.ID)
 		out = append(out, event{Origin: m.Origin, Kind: "mission", ID: m.ID, Mission: m.ID, Title: label.Title, Brief: label.Brief, Revision: m.Revision, State: consoleState[m.Status]})
 		paths := make(map[string]string, len(m.Actions))
 		for _, a := range m.Actions {
@@ -164,7 +165,7 @@ func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
 					state = "waiting"
 				}
 			}
-			out = append(out, event{Origin: a.Origin, Kind: "frame", Mission: m.ID, ID: a.ID, Title: a.ID, Path: a.ID, Parent: parent, State: state, Depends: a.Depends, Worker: a.Worker, ActionKind: a.Kind, Prompt: a.Prompt})
+			out = append(out, event{Origin: a.Origin, Kind: "frame", Mission: m.ID, ID: a.ID, Title: cmp.Or(a.Title, a.ID), Path: a.ID, Parent: parent, State: state, Depends: a.Depends, Worker: a.Worker, ActionKind: a.Kind, Prompt: a.Prompt})
 			if a.Kind == "input" && state == "waiting" {
 				out = append(out, event{Kind: "decision", Mission: m.ID, ID: a.ID, Title: a.ID, Frame: a.ID, Detail: "This step waits for operator input in Swarm."})
 			}

@@ -430,3 +430,32 @@ func TestPlannerFollowsCurrentGraphDependencies(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestVersionToolCallCoverage(t *testing.T) {
+	s := openTemp(t)
+	for _, tc := range []struct {
+		build  string
+		output *Output
+	}{
+		{"missing", &Output{Text: "Completed edits"}},
+		{"zero", bounded(&Output{ToolCalls: []ToolCall{}}, "")},
+		{"mixed", nil},
+		{"mixed", &Output{ToolCalls: []ToolCall{{Name: "edit"}}}}, // old journal
+		{"mixed", bounded(&Output{ToolCalls: make([]ToolCall, outputCallLimit+1)}, "")},
+	} {
+		start := JournalEntry{Mission: "work", Action: "check", Kind: JournalStatus, To: Starting, Build: tc.build}
+		end := start
+		end.To, end.Output = Succeeded, tc.output
+		s.journal = append(s.journal, start, end)
+	}
+	stats := s.Versions()
+	if len(stats) != 3 {
+		t.Fatalf("got %d versions", len(stats))
+	}
+	for i, want := range [][3]int{{1, 0, 0}, {1, 1, 0}, {3, 2, outputCallLimit + 2}} {
+		v := stats[i]
+		if got := [3]int{v.Attempts, v.ToolCallAttempts, v.ToolCalls}; got != want {
+			t.Errorf("%s: got %v, want %v", v.Build, got, want)
+		}
+	}
+}

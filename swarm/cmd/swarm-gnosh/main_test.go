@@ -80,3 +80,25 @@ func TestEngineVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestAssistantToolCalls(t *testing.T) {
+	for _, tc := range []struct {
+		line  string
+		count int
+		known bool
+	}{
+		{`{"type":"assistant","session_id":"s","message":{"content":[{"type":"tool_use"},{"type":"text"},{"type":"tool_use"}]}}`, 2, true},
+		{`{"type":"assistant","session_id":"s","message":{"content":[{"type":"text"}]}}`, 0, true},
+		{`{"type":"assistant","session_id":"other","message":{"content":[{"type":"tool_use"}]}}`, 0, false},
+		{`{"type":"assistant","session_id":"s"}`, 0, false},
+		{`{"type":"result","session_id":"s"}`, 0, false},
+	} {
+		var event resultEvent
+		if err := json.Unmarshal([]byte(tc.line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if count, known := event.toolCalls("s"); count != tc.count || known != tc.known {
+			t.Errorf("%s: got (%d, %t), want (%d, %t)", tc.line, count, known, tc.count, tc.known)
+		}
+	}
+}

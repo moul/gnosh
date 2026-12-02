@@ -3,12 +3,15 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,11 +70,19 @@ func insightRoutes(mux *http.ServeMux, cfg Config, access accessPolicy) {
 					q.Set(p, v)
 				}
 			}
-			body, code, err := get(r.Context(), scope(r, path(r)), q)
+			upstream := path(r)
+			body, code, err := get(r.Context(), scope(r, upstream), q)
 			if err != nil {
 				cfg.Log.Logf(logring.Warn, "console", "", "", "", "daemon %s: %v", scope(r, path(r)), err)
 				sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "daemon unavailable"})
 				return
+			}
+			if code == http.StatusOK && access.resolve(r).Role == "viewer" {
+				body, err = viewerNotes(upstream, body)
+				if err != nil {
+					sendJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid note data"})
+					return
+				}
 			}
 			send(w, code, body)
 		}
@@ -92,6 +103,115 @@ func insightRoutes(mux *http.ServeMux, cfg Config, access accessPolicy) {
 			}
 			return histories[project]
 		})
+	}
+}
+
+// Notes can cite an external source both in metadata and inline in their title
+// or body. Project the same public text into the graph, its replay and history.
+var noteSource = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>"']+|(?:mailto:)?[\w.%+-]+@[\w.-]+|(?:[\w.-]+/)+[\w.-]+#[0-9]+|@[\w.-]+|\bd-[0-9]{8}-[a-z0-9]+\b|\bdispatch[-:/][\w.-]+`)
+var consoleNoteLink = regexp.MustCompile(`^(?:/p/[a-zA-Z0-9._-]+/|/)?#/`)
+
+func publicNoteID(id string) string {
+	if noteSource.MatchString(id) {
+		// The prefix cannot collide with a daemon node ID. Keep all its
+		// incoming edges and historical references joined across responses.
+		sum := sha256.Sum256([]byte(id))
+		return fmt.Sprintf("~note-%x", sum[:8])
+	}
+	return id
+}
+
+func publicNoteText(text string) string { return noteSource.ReplaceAllString(text, "[source]") }
+
+func publicNote(n *swarm.GraphNode) {
+	n.ID = publicNoteID(n.ID)
+	n.Title, n.Body, n.Why = publicNoteText(n.Title), publicNoteText(n.Body), publicNoteText(n.Why)
+	n.Author = ""
+	n.Links = slices.DeleteFunc(n.Links, func(link string) bool { return !consoleNoteLink.MatchString(link) || noteSource.MatchString(link) })
+	if n.CausedBy != nil {
+		n.CausedBy.Node = publicNoteID(n.CausedBy.Node)
+	}
+}
+
+func viewerNotes(path string, body []byte) ([]byte, error) {
+	switch path {
+	case "/v1/notes":
+		var v struct {
+			Head  uint64            `json:"head"`
+			Notes []swarm.GraphNode `json:"notes"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil {
+			return nil, err
+		}
+		for i := range v.Notes {
+			publicNote(&v.Notes[i])
+		}
+		return json.Marshal(v)
+	case "/v1/graph":
+		var g swarm.Graph
+		if err := json.Unmarshal(body, &g); err != nil {
+			return nil, err
+		}
+		notes := map[string]string{}
+		for i, n := range g.Nodes {
+			if n.Kind == swarm.KindNote {
+				publicNote(&g.Nodes[i])
+				notes[n.ID] = g.Nodes[i].ID
+			}
+		}
+		for i := range g.Edges {
+			e := &g.Edges[i]
+			if id, ok := notes[e.From]; ok {
+				e.From = id
+			}
+			if id, ok := notes[e.To]; ok {
+				e.To = id
+			}
+		}
+		var noteRev uint64
+		for i := range g.Events {
+			e := &g.Events[i]
+			if id, ok := notes[e.Node]; ok {
+				noteRev = e.Rev
+				e.Node, e.Title = id, publicNoteText(e.Title)
+			}
+			// Derived events in this revision share the original note's reason.
+			if e.Rev == noteRev {
+				e.Why = publicNoteText(e.Why)
+				if e.CausedBy != nil {
+					e.CausedBy.Node = publicNoteID(e.CausedBy.Node)
+				}
+			}
+			if id, ok := notes[e.Target]; ok {
+				e.Target = id
+			}
+		}
+		return json.Marshal(g)
+	case "/v1/journal":
+		var v struct {
+			Head    uint64               `json:"head"`
+			Entries []swarm.JournalEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(body, &v); err != nil {
+			return nil, err
+		}
+		for i := range v.Entries {
+			e := &v.Entries[i]
+			if e.NodeKind == swarm.KindNote {
+				n := swarm.GraphNode{ID: e.Node, Title: e.Title, Body: e.Body, Links: e.Links, Origin: e.Origin}
+				publicNote(&n)
+				e.Node, e.Title, e.Body, e.Author, e.Links, e.Origin = n.ID, n.Title, n.Body, "", n.Links, n.Origin
+			}
+			if e.Kind == swarm.JournalEdgeAdded || e.Kind == swarm.JournalEdgeRemoved {
+				e.Node, e.Target = publicNoteID(e.Node), publicNoteID(e.Target)
+			}
+			for j, id := range e.Dependencies {
+				e.Dependencies[j] = publicNoteID(id)
+			}
+		}
+		return json.Marshal(v)
+	default:
+		return body, nil
 	}
 }
 

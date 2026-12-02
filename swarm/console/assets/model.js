@@ -17,6 +17,11 @@ function newModel() {
   return {roadmap: {}, objectives: new Map(), missions: new Map(), events: [], source: "", cursor: 0, stream: ""};
 }
 
+function gateTitle(prompt,id,mission,missionID){
+  const title=mission?.frames.get(id)?.title;
+  return prompt?.trim()||(title!==id&&title)||mission?.title||missionID||id;
+}
+
 function applyEvent(model, event) {
   const {kind, id} = event;
   if (kind === "roadmap") model.roadmap = event;
@@ -51,7 +56,11 @@ function applyEvent(model, event) {
       }
       case "observation": mission.observations.set(id, event); break;
       case "result": mission.results.set(id, event); break;
-      case "decision": mission.decisions.set(id, event); break;
+      case "decision":
+        if(["gate","human"].includes(mission.frames.get(event.frame)?.action_kind)){
+          mission.decisions.set(id,{...event,title:gateTitle(event.detail,id,mission,mission.id)});
+        }else mission.decisions.set(id,event);
+        break;
       case "decision.resolved": mission.decisions.delete(id); break;
     }
   }

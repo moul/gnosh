@@ -89,8 +89,21 @@ async function retry(check) {
       await capture("mission");
       const scale=()=>view.locator("#map-scale").textContent();
       const fitted=await scale();
-      await view.getByRole("button",{name:"Zoom in",exact:true}).click();
-      assert.notEqual(await scale(),fitted);
+      const centre=()=>view.locator("#map-world").evaluate(world=>{
+        const b=world.ownerSVGElement.getBoundingClientRect();
+        const p=new DOMPoint((Math.max(0,b.left)+Math.min(innerWidth,b.right))/2,
+          (Math.max(0,b.top)+Math.min(innerHeight,b.bottom))/2).matrixTransform(world.getScreenCTM().inverse());
+        return [p.x,p.y];
+      });
+      // Keep the zoom buttons visible while clipping the top of the stage.
+      await view.locator("#map-svg").evaluate(svg=>window.scrollBy(0,svg.getBoundingClientRect().top+42));
+      const anchor=await centre();
+      for(const name of ["Zoom in","Zoom out"]){
+        await view.getByRole("button",{name,exact:true}).click();
+        const point=await centre();
+        assert.ok(point.every((v,i)=>Math.abs(v-anchor[i])<.01),name+" drifted from the visible centre");
+        if(name==="Zoom in")assert.notEqual(await scale(),fitted);
+      }
       await view.keyboard.press("0");
       assert.equal(await scale(),fitted);
       const svg=view.locator("#map-svg"),box=await svg.boundingBox();
@@ -126,12 +139,14 @@ async function retry(check) {
       assert.ok(view.url().endsWith("/graph/MIS-02/verify"));
       await view.goto(demo+"#/timeline/30");
       await visible(view.getByRole("heading",{name:"Accept the manifest validator?"}));
+      assert.equal(await view.locator("#time-scrub").inputValue(),"29");
       await capture("timeline");
       await view.getByRole("slider").focus();
       await view.getByRole("slider").press("Home");
       assert.ok(view.url().endsWith("/timeline/1"));
       await view.getByRole("button",{name:"Next event",exact:true}).first().click();
       await visible(view.getByRole("heading",{name:"Freeze the reference"}));
+      assert.equal(await view.locator("#time-scrub").inputValue(),"1");
       await view.getByRole("link",{name:"Open in graph"}).click();
       await visible(view.getByRole("heading",{name:"Freeze the reference"}).first());
       await view.goto(demo+"#/graph/MIS-03/lint");
@@ -225,6 +240,23 @@ async function retry(check) {
       await visible(page.getByText("No observation published."));
       await visible(page.getByText("Swarm actions · mem observations",{exact:false}));
     }
+    const withUsage=async route=>{
+      const response=await route.fetch(),data=await response.json();
+      data.attempts.forEach(a=>a.usage={tokens:1234});
+      await route.fulfill({response,json:data});
+    };
+    await page.route("**/exec/acceptance/verify",withUsage);
+    await page.goto(url+"/#/todo/acceptance/verify");
+    await visible(page.locator(".att-meta").getByText("Tokens 1,234",{exact:true}));
+    const policy=page.locator("section.panel").filter({has:page.getByRole("heading",{name:"Retry policy"})});
+    await visible(policy.getByText("1 attempt used",{exact:true}));
+    assert.doesNotMatch(await policy.innerText(),/left|Next retry/i);
+    await page.route("**/attempts?*",withUsage);
+    await page.goto(url+"/#/graph/acceptance/verify/attempt/1");
+    await visible(page.locator("#node-panel dd").filter({hasText:"1,234"}));
+    await page.unroute("**/attempts?*",withUsage);
+    await page.goto(url+"/#/versions");
+    await visible(page.locator("tbody tr td:last-child").filter({hasText:"n/a"}).first());
     await page.setViewportSize({width:390,height:844});
     for(const route of ["overview","graph","graph/acceptance","timeline","notes","replay","versions","roadmap","mission/acceptance","fleet","mem","history","log","metrics","doctor","todo/acceptance/verify","attempts","worker","session"]){
       await page.goto(url+"/#/"+route);
@@ -236,7 +268,7 @@ async function retry(check) {
     }
     // Exercise the proxy-to-console hop. Each decision unlocks the next item.
     await socketRequest(socket,"PUT","/v1/missions/reviews",{actions:[
-      {id:"review/first",kind:"gate",prompt:"Review the draft"},
+      {id:"review/first",kind:"gate"},
       {id:"manual",kind:"human",prompt:"Record the result",depends_on:["review/first"]},
       {id:"review/final",kind:"gate",prompt:"Review the result",depends_on:["manual"]}
     ]});
@@ -245,12 +277,67 @@ async function retry(check) {
     const [roleAddress]=await once(roles.stdout,"data");
     await page.goto(String(roleAddress).trim()+"/p/demo/");
     await visible(page.getByText("read-only",{exact:true}));
-    await visible(page.getByText("Review the draft",{exact:true}).first());
-    assert.ok(await page.getByRole("button",{name:"Pause project"}).isDisabled());
-    assert.equal(await page.locator("[data-decision],[data-intent=step]").count(),0);
+    await visible(page.locator('.gate-row strong').getByText("reviews",{exact:true}));
+    const controls=page.locator("[data-decision],[data-intent]");
+    assert.equal(await controls.count(),0);
+    await socketRequest(socket,"POST","/v1/p/demo/autopilot/pause",{});
+    await visible(page.locator(".status-main strong").getByText("Paused",{exact:true}));
+    assert.equal(await controls.count(),0);
 
+    const root=String(roleAddress).trim();
+    const prefix="/v1/p/field";
+    await socketRequest(socket,"PUT","/v1/projects/field",{title:"Field work"});
+    const put=(route,body)=>socketRequest(socket,"PUT",prefix+route,body);
+    const post=(route,body)=>socketRequest(socket,"POST",prefix+route,body);
+    const external=new URL("/source-record",root).href;
+    const refs=["group/repo#123","@author-handle","d-20000101-abc123",external];
+    const noteTitle="Collected evidence "+refs.slice(0,3).join(" ");
+    await put("/nodes/"+refs[2],{kind:"note",title:noteTitle,author:refs[1],links:[...refs,"#/timeline/1"]});
+    await put("/missions/measure",{actions:[{id:"inspection",kind:"input"}]});
+    await put("/nodes/quality",{kind:"goal",title:"Quality",depends_on:["measure",refs[2]]});
+    await post("/autopilot/limits",{per_day:{tokens:10000},per_mission:{tokens:2500}});
+    const at="2026-01-01T10:00:00Z";
+    for(const [version,value] of [["v1",1],["v2",2],["v1",3]])await post("/goals/quality/scores",{version,value,at});
+    const field=root+"/p/field/#/";
+    await page.goto(field+"overview");
+    await visible(page.getByText("0 / 10,000",{exact:true}));
+    await visible(page.getByText("2,500",{exact:true}));
+    await page.goto(field+"graph");
+    const member=page.locator('#map-world a[href="#/graph/measure"]');
+    await visible(member);
+    await page.locator('#map-world a[href="#/graph/%40project/quality"]').click();
+    await member.click();
+    await visible(page.locator('.map-crumbs a[href="#/graph/%40project/quality"]'));
+    for(const route of ["notes","replay"]){
+      await page.goto(field+route);
+      await visible(page.locator(route==="notes"?".postit h3":".tl-list li").filter({hasText:"Collected evidence"}).first());
+      const markup=await page.locator("main").innerHTML();
+      for(const ref of refs)assert.ok(!markup.includes(ref),"Viewer "+route+" exposed a source");
+    }
+    await page.goto(field+"notes");
+    await visible(page.locator(".score-chart"));
+    const slots=await page.locator(".score-chart").evaluate(svg=>({
+      labels:[...svg.querySelectorAll("text[text-anchor=middle]")].map(e=>[e.textContent,e.getAttribute("x")]),
+      dots:[...svg.querySelectorAll("circle")].map(e=>e.getAttribute("cx"))
+    }));
+    assert.deepEqual(slots.labels.map(l=>l[0]),["v1","v2"]);
+    assert.notEqual(slots.labels[0][1],slots.labels[1][1]);
+    assert.deepEqual(slots.dots,[slots.labels[0][1],slots.labels[1][1],slots.labels[0][1]]);
+    for(const route of ["graph","notes","history"]){
+      const response=await page.request.get(root+"/console/v1/p/field/"+route);
+      assert.ok(response.ok());
+      const data=await response.text();
+      for(const ref of refs)assert.ok(!data.includes(ref),"Viewer "+route+" response exposed a source");
+    }
     await page.setExtraHTTPHeaders({"X-Console-Identity":"ops"});
     await page.reload();
+    await visible(page.getByRole("link",{name:external,exact:true}));
+    for(const ref of refs)assert.ok((await page.locator(".postit").innerText()).includes(ref));
+    await page.goto(field+"replay");
+    await visible(page.getByText("added "+noteTitle,{exact:true}));
+    await page.goto(root+"/p/demo/");
+    await page.getByRole("button",{name:"Resume project"}).click();
+    await retry(async()=>(await pilot()).mode==="running");
     await page.getByRole("button",{name:"Pause project"}).click();
     await retry(async()=>(await pilot()).mode==="paused");
     await page.getByRole("button",{name:"Step project"}).click();

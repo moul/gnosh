@@ -176,6 +176,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 }
 
 type resultEvent struct {
+	Message json.RawMessage            `json:"message"`
 	Type    string                     `json:"type"`
 	Session string                     `json:"session_id"`
 	Text    string                     `json:"result"`
@@ -189,6 +190,26 @@ type resultEvent struct {
 		CacheCreate int64 `json:"cache_creation_input_tokens"`
 		CacheRead   int64 `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+}
+
+// Assistant messages carry the tool requests. Result-only logs have no count.
+func (e resultEvent) toolCalls(session string) (int, bool) {
+	if e.Type != "assistant" || e.Session != session {
+		return 0, false
+	}
+	var message struct {
+		Content []struct{ Type string } `json:"content"`
+	}
+	if json.Unmarshal(e.Message, &message) != nil || message.Content == nil {
+		return 0, false
+	}
+	count := 0
+	for _, block := range message.Content {
+		if block.Type == "tool_use" {
+			count++
+		}
+	}
+	return count, true
 }
 
 // tokenLine is the usage breakdown appended to a successful attempt's text.
@@ -241,7 +262,8 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 	s := bufio.NewScanner(out)
 	s.Buffer(make([]byte, 16<<10), 1<<20)
 	count := 0
-	var invalid bool
+	var invalid, hasCalls bool
+	totalCalls := 0
 	for s.Scan() {
 		var event resultEvent
 		if err := json.Unmarshal(s.Bytes(), &event); err != nil {
@@ -249,6 +271,10 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 			continue
 		}
 		if event.Type != "result" {
+			if n, ok := event.toolCalls(r.ID); ok {
+				totalCalls += n
+				hasCalls = true
+			}
 			continue
 		}
 		if event.Session != r.ID || event.IsError == nil {
@@ -290,6 +316,9 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 	}
 	if invalid || count != 1 {
 		return r, fmt.Errorf("expected one valid terminal event for session %s, got %d", r.ID, count)
+	}
+	if hasCalls {
+		r.Output.ToolCallCount = &totalCalls
 	}
 	return r, nil
 }

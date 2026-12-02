@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,5 +86,20 @@ func TestEnabledControlForwardsOnlyPauseAndResume(t *testing.T) {
 	}
 	if got := strings.Join(forwarded, ","); got != "POST /v1/autopilot/pause,POST /v1/p/garden/autopilot/resume" {
 		t.Fatal(got)
+	}
+}
+
+func TestProjectBudgetStatus(t *testing.T) {
+	mux := http.NewServeMux()
+	controlRoutes(mux, "/console/v1/p/{project}", &http.Client{}, func(context.Context, string, url.Values) ([]byte, int, error) {
+		return []byte(`{"usage_today":{"tokens":73},"limits":{"per_day":{"tokens":1000},"per_mission":{"tokens":120}}}`), 200, nil
+	}, accessPolicy{})
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, httptest.NewRequest("GET", "/console/v1/p/field/autopilot/status", nil))
+	var status controlStatus
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &status) != nil ||
+		status.Today == nil || status.Today.Tokens != 73 || status.Limits == nil ||
+		status.Limits.PerDay.Tokens != 1000 || status.Limits.PerMission.Tokens != 120 {
+		t.Fatal(resp.Code, resp.Body)
 	}
 }

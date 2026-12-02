@@ -107,9 +107,14 @@ func TestDogfoodSmoke(t *testing.T) {
 	if json.Unmarshal(get("/console/v1/p/dogfood/goals/tokens/scores"), &scores); len(scores.Scores) != 3 || scores.Scores[0].Version != "v1.9.0" {
 		t.Fatalf("scores: %+v", scores)
 	}
-	var notes struct{ Notes []struct{ ID string } }
+	var notes struct{ Notes []struct{ ID, Author string } }
 	if json.Unmarshal(get("/console/v1/p/dogfood/notes"), &notes); len(notes.Notes) != 7 {
 		t.Fatalf("notes: %+v", notes)
+	}
+	for _, n := range notes.Notes {
+		if n.Author != "" {
+			t.Errorf("viewer received the author of note %s", n.ID)
+		}
 	}
 	if feed := string(get("/console/v1/p/dogfood/feed")); !strings.Contains(feed, "Gnosh Swarm builds itself") || !strings.Contains(feed, "tok-audit") || strings.Contains(feed, "storage-migration") {
 		t.Fatalf("dogfood feed: %.300s", feed)
@@ -129,7 +134,9 @@ func TestDogfoodSmoke(t *testing.T) {
 	// recorded like any other.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		var att struct{ Attempts []struct{ Outcome, Build string } }
+		var att struct {
+			Attempts []struct{ Outcome, Build string }
+		}
 		json.Unmarshal(get("/console/v1/p/dogfood/attempts?mission=tok-audit"), &att)
 		if len(att.Attempts) > 0 && att.Attempts[0].Outcome == "succeeded" && att.Attempts[0].Build != "" {
 			break
