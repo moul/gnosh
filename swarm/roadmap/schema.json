@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Swarm roadmap, projected mem read and read-only views (v1alpha1)",
+  "oneOf": [{"$ref": "#/$defs/Roadmap"},{"$ref": "#/$defs/MemRead"},{"$ref": "#/$defs/Views"}],
+  "$defs": {
+    "ID": {"type": "string", "minLength": 1},
+    "TodoState": {"enum": ["open", "held", "waiting", "done", "dropped", "unknown"]},
+    "Roadmap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "id"],
+      "properties": {
+        "schema": {"const": "swarm.roadmap/v1alpha1"},
+        "id": {"$ref": "#/$defs/ID"},
+        "goals": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Goal"}},
+        "missions": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Mission"}},
+        "actions": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Action"}},
+        "blocks": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Block"}},
+        "hypotheses": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Hypothesis"}},
+        "on_invalidation": {"type": ["array", "null"], "items": {"$ref": "#/$defs/RelaunchRule"}},
+        "observations": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Observation"}},
+        "evidence": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Evidence"}},
+        "accepted_relaunches": {"type": ["array", "null"], "items": {"$ref": "#/$defs/RelaunchKey"}}
+      }
+    },
+    "Goal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "criterion"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1},
+        "criterion": {"type": "string", "minLength": 1}
+      }
+    },
+    "Mission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "project", "root_todo"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1},
+        "project": {"$ref": "#/$defs/ID"},
+        "root_todo": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "Action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "mission_id", "goal_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1},
+        "mission_id": {"$ref": "#/$defs/ID"},
+        "goal_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "minItems": 1, "uniqueItems": true},
+        "todo": {"type": "string"}
+      }
+    },
+    "Block": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prerequisite_id", "dependent_id"],
+      "properties": {
+        "prerequisite_id": {"$ref": "#/$defs/ID"},
+        "dependent_id": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "Hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "mission_id", "statement"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "mission_id": {"$ref": "#/$defs/ID"},
+        "statement": {"type": "string", "minLength": 1}
+      }
+    },
+    "RelaunchRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hypothesis_id", "mission_id"],
+      "properties": {
+        "hypothesis_id": {"$ref": "#/$defs/ID"},
+        "mission_id": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action_id", "recorded_at", "summary"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "action_id": {"$ref": "#/$defs/ID"},
+        "recorded_at": {"type": "string", "format": "date-time"},
+        "summary": {"type": "string", "minLength": 1},
+        "invalidates": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "mem_cursor": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "observation_id", "uri", "sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "observation_id": {"$ref": "#/$defs/ID"},
+        "uri": {"type": "string", "format": "uri-reference", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
+    "RelaunchKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observation_id", "mission_id"],
+      "properties": {
+        "observation_id": {"$ref": "#/$defs/ID"},
+        "mission_id": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "MemRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema"],
+      "properties": {
+        "schema": {"const": "swarm.mem-read/v1alpha1"},
+        "projects": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ProjectMemory"}}
+      }
+    },
+    "ProjectMemory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project", "cursor"],
+      "properties": {
+        "project": {"$ref": "#/$defs/ID"},
+        "cursor": {"$ref": "#/$defs/ID"},
+        "stale": {"type": "boolean"},
+        "todos": {"type": ["array", "null"], "items": {"$ref": "#/$defs/Todo"}}
+      }
+    },
+    "Todo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "state": {"$ref": "#/$defs/TodoState"},
+        "holder": {"type": "string"},
+        "result": {"type": "string"}
+      }
+    },
+    "Views": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "roadmap_id", "product", "technical", "operations"],
+      "properties": {
+        "schema": {"const": "swarm.roadmap-views/v1alpha1"},
+        "roadmap_id": {"$ref": "#/$defs/ID"},
+        "product": {"type": "array", "items": {"$ref": "#/$defs/GoalView"}},
+        "technical": {"$ref": "#/$defs/TechnicalView"},
+        "operations": {"$ref": "#/$defs/OperationsView"}
+      }
+    },
+    "GoalView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["goal_id", "title", "criterion", "mission_ids", "action_ids", "done_actions"],
+      "properties": {
+        "goal_id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1},
+        "criterion": {"type": "string", "minLength": 1},
+        "mission_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}},
+        "action_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}},
+        "done_actions": {"type": "integer", "minimum": 0}
+      }
+    },
+    "TechnicalView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["missions", "on_invalidation"],
+      "properties": {
+        "missions": {"type": "array", "items": {"$ref": "#/$defs/MissionPlan"}},
+        "on_invalidation": {"type": "array", "items": {"$ref": "#/$defs/RelaunchRule"}}
+      }
+    },
+    "MissionPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mission_id", "prerequisite_ids", "action_ids", "hypotheses"],
+      "properties": {
+        "mission_id": {"$ref": "#/$defs/ID"},
+        "prerequisite_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}},
+        "action_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}},
+        "hypotheses": {"type": "array", "items": {"$ref": "#/$defs/Assessment"}}
+      }
+    },
+    "Assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hypothesis_id", "state", "invalidated_by"],
+      "properties": {
+        "hypothesis_id": {"$ref": "#/$defs/ID"},
+        "state": {"enum": ["untested", "invalidated"]},
+        "invalidated_by": {"type": "array", "items": {"$ref": "#/$defs/ID"}}
+      }
+    },
+    "OperationsView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["missions", "observations", "relaunches"],
+      "properties": {
+        "missions": {"type": "array", "items": {"$ref": "#/$defs/MissionRun"}},
+        "observations": {"type": "array", "items": {"$ref": "#/$defs/ObservationTrace"}},
+        "relaunches": {"type": "array", "items": {"$ref": "#/$defs/Relaunch"}}
+      }
+    },
+    "MissionRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mission_id", "project", "root", "blocked_by", "actions"],
+      "properties": {
+        "mission_id": {"$ref": "#/$defs/ID"},
+        "project": {"$ref": "#/$defs/ID"},
+        "cursor": {"$ref": "#/$defs/ID"},
+        "root": {"$ref": "#/$defs/Todo"},
+        "blocked_by": {"type": "array", "items": {"$ref": "#/$defs/ID"}},
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/ActionRun"}}
+      }
+    },
+    "ActionRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "todo"],
+      "properties": {
+        "action_id": {"$ref": "#/$defs/ID"},
+        "todo": {"$ref": "#/$defs/ProjectedTodo"}
+      }
+    },
+    "ProjectedTodo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state"],
+      "properties": {
+        "id": {"type": "string"},
+        "state": {"$ref": "#/$defs/TodoState"},
+        "holder": {"type": "string"},
+        "result": {"type": "string"}
+      }
+    },
+    "ObservationTrace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action_id", "recorded_at", "summary", "evidence_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "action_id": {"$ref": "#/$defs/ID"},
+        "recorded_at": {"type": "string", "format": "date-time"},
+        "summary": {"type": "string", "minLength": 1},
+        "invalidates": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "mem_cursor": {"$ref": "#/$defs/ID"},
+        "evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}}
+      }
+    },
+    "Relaunch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observation_id", "mission_id", "state"],
+      "properties": {
+        "observation_id": {"$ref": "#/$defs/ID"},
+        "mission_id": {"$ref": "#/$defs/ID"},
+        "state": {"enum": ["ready", "blocked", "awaiting_target", "accepted"]}
+      }
+    }
+  }
+}

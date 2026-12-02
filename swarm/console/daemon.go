@@ -1,0 +1,134 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+type daemonAction struct {
+	ID      string                         `json:"id"`
+	Kind    string                         `json:"kind"`
+	Depends []string                       `json:"depends_on"`
+	Prompt  string                         `json:"prompt"`
+	Status  string                         `json:"status"`
+	RunKey  string                         `json:"run_key"`
+	Session string                         `json:"session_id"`
+	Started uint64                         `json:"start_revision"`
+	Ended   uint64                         `json:"end_revision"`
+	Proof   *struct{ Text, SHA256 string } `json:"proof"`
+	Error   string                         `json:"error"`
+}
+type daemonMission struct {
+	ID       string         `json:"id"`
+	Revision uint64         `json:"revision"`
+	Actions  []daemonAction `json:"actions"`
+}
+type roadmapMetadata struct {
+	Title      string  `json:"title"`
+	Objectives []event `json:"objectives"`
+}
+
+func daemonFeed(socket, roadmap string) (readFeed, error) {
+	var meta roadmapMetadata
+	if roadmap != "" {
+		b, err := os.ReadFile(roadmap)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(b, &meta); err != nil {
+			return nil, err
+		}
+	}
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	client := &http.Client{Timeout: 4 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return func(r *http.Request) (string, []event, error) {
+		req, err := http.NewRequestWithContext(r.Context(), "GET", "http://swarm/v1/missions", nil)
+		if err != nil {
+			return "", nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", nil, fmt.Errorf("daemon returned %d", resp.StatusCode)
+		}
+		var missions []daemonMission
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&missions); err != nil {
+			return "", nil, err
+		}
+		events := projectDaemon(missions, meta)
+		content, err := json.Marshal(events)
+		if err != nil {
+			return "", nil, err
+		}
+		return digest(content)[:20], events, nil
+	}, nil
+}
+
+func projectDaemon(missions []daemonMission, meta roadmapMetadata) []event {
+	title := meta.Title
+	if title == "" {
+		title = "Missions du daemon Swarm"
+	}
+	out := []event{{Kind: "roadmap", ID: "swarm", Title: title}}
+	for _, o := range meta.Objectives {
+		o.Kind = "objective"
+		out = append(out, o)
+	}
+	for _, m := range missions {
+		if len(meta.Objectives) == 0 {
+			out = append(out, event{ID: m.ID, Kind: "objective", Title: m.ID, Missions: []string{m.ID}})
+		}
+		out = append(out, event{Kind: "mission", ID: m.ID, Mission: m.ID, Title: m.ID, Revision: m.Revision})
+		paths := make(map[string]bool, len(m.Actions))
+		for _, a := range m.Actions {
+			paths[a.ID] = true
+		}
+		for _, a := range m.Actions {
+			var parent string
+			for prefix := a.ID; prefix != ""; {
+				index := strings.LastIndexByte(prefix, '/')
+				if index < 0 {
+					break
+				}
+				prefix = prefix[:index]
+				if paths[prefix] {
+					parent = prefix
+					break
+				}
+			}
+			state := map[string]string{"pending": "open", "starting": "active", "running": "active", "succeeded": "done", "failed": "failed", "blocked": "blocked"}[a.Status]
+			if a.Kind == "input" && a.Status == "pending" {
+				state = "waiting"
+			}
+			out = append(out, event{Kind: "frame", Mission: m.ID, ID: a.ID, Title: a.ID, Path: a.ID, Parent: parent, State: state, Depends: a.Depends})
+			if a.Kind == "input" && (state == "waiting" || state == "blocked") {
+				out = append(out, event{Kind: "decision", Mission: m.ID, ID: a.ID, Title: a.ID, Frame: a.ID, Detail: "Ce point attend une saisie opérateur dans Swarm."})
+			}
+			if a.RunKey != "" {
+				out = append(out, event{Kind: "run.started", Mission: m.ID, ID: a.RunKey, Frame: a.ID, Prompt: a.Prompt, Session: a.Session, State: state, Revision: a.Started})
+				if a.Ended > 0 {
+					out = append(out, event{Kind: "run.ended", Mission: m.ID, ID: a.RunKey, Frame: a.ID, State: state, Text: a.Error, Revision: a.Ended})
+				}
+			}
+			if a.Proof != nil {
+				out = append(out, event{Kind: "result", Mission: m.ID, ID: a.ID, Frame: a.ID, Run: a.RunKey, Title: a.ID, Detail: a.Proof.Text, Artifact: a.Proof.SHA256})
+			}
+		}
+	}
+	for i := range out {
+		out[i].Seq = i + 1
+	}
+	return out
+}

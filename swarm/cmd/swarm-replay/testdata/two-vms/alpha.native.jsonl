@@ -1,0 +1,2 @@
+{"backend":"swarmd","mission":{"id":"release-demo","revision":1,"status":"pending","actions":[{"id":"verify-sum","kind":"input","status":"pending"}]}}
+{"backend":"swarmd","mission":{"id":"release-demo","revision":2,"status":"succeeded","actions":[{"id":"verify-sum","kind":"input","status":"succeeded","end_revision":2,"proof":{"text":"result=bravo-2 worker=bravo attempt=2 sum(1..100)=5050","sha256":"1f0a236caad18a9232118f36263994df81471401d3b2c8db3183de46744a63a9"}}]}}

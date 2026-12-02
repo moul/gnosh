@@ -1,0 +1,144 @@
+{
+  "schema": "swarm.roadmap-views/v1alpha1",
+  "roadmap_id": "roadmap-release",
+  "product": [
+    {
+      "goal_id": "goal-first-release",
+      "title": "Ship a first release",
+      "criterion": "A populated v1 upgrade passes rehearsal before announcement.",
+      "mission_ids": [
+        "mission-engineering",
+        "mission-launch"
+      ],
+      "action_ids": [
+        "action-verify-fixture",
+        "action-rehearse",
+        "action-announce"
+      ],
+      "done_actions": 2
+    },
+    {
+      "goal_id": "goal-upgrade",
+      "title": "Preserve existing installations",
+      "criterion": "Every account in the v1 fixture survives the upgrade.",
+      "mission_ids": [
+        "mission-engineering"
+      ],
+      "action_ids": [
+        "action-verify-fixture"
+      ],
+      "done_actions": 1
+    }
+  ],
+  "technical": {
+    "missions": [
+      {
+        "mission_id": "mission-engineering",
+        "prerequisite_ids": [],
+        "action_ids": [
+          "action-verify-fixture"
+        ],
+        "hypotheses": [
+          {
+            "hypothesis_id": "hyp-v1-readable",
+            "state": "invalidated",
+            "invalidated_by": [
+              "obs-v1-loss"
+            ]
+          }
+        ]
+      },
+      {
+        "mission_id": "mission-launch",
+        "prerequisite_ids": [
+          "mission-engineering"
+        ],
+        "action_ids": [
+          "action-rehearse",
+          "action-announce"
+        ],
+        "hypotheses": []
+      }
+    ],
+    "on_invalidation": [
+      {
+        "hypothesis_id": "hyp-v1-readable",
+        "mission_id": "mission-engineering"
+      }
+    ]
+  },
+  "operations": {
+    "missions": [
+      {
+        "mission_id": "mission-engineering",
+        "project": "release-engineering",
+        "cursor": "17",
+        "root": {
+          "id": "engineering",
+          "state": "done",
+          "result": "Empty v1 fixture passed."
+        },
+        "blocked_by": [],
+        "actions": [
+          {
+            "action_id": "action-verify-fixture",
+            "todo": {
+              "id": "engineering/nested/verify",
+              "state": "done",
+              "result": "The empty v1 fixture opened."
+            }
+          }
+        ]
+      },
+      {
+        "mission_id": "mission-launch",
+        "project": "release-launch",
+        "cursor": "29",
+        "root": {
+          "id": "launch",
+          "state": "waiting"
+        },
+        "blocked_by": [],
+        "actions": [
+          {
+            "action_id": "action-rehearse",
+            "todo": {
+              "id": "launch/rehearse",
+              "state": "done",
+              "result": "Captured a failing upgrade of a populated v1 fixture."
+            }
+          },
+          {
+            "action_id": "action-announce",
+            "todo": {
+              "id": "launch/announce",
+              "state": "waiting"
+            }
+          }
+        ]
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs-v1-loss",
+        "action_id": "action-rehearse",
+        "recorded_at": "2026-11-24T12:05:00Z",
+        "summary": "The populated v1 rehearsal read zero of one expected accounts.",
+        "invalidates": [
+          "hyp-v1-readable"
+        ],
+        "mem_cursor": "28",
+        "evidence_ids": [
+          "proof-v1-rehearsal"
+        ]
+      }
+    ],
+    "relaunches": [
+      {
+        "observation_id": "obs-v1-loss",
+        "mission_id": "mission-engineering",
+        "state": "ready"
+      }
+    ]
+  }
+}

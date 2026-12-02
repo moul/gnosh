@@ -1,0 +1,100 @@
+{
+  "schema": "swarm.roadmap/v1alpha1",
+  "id": "roadmap-release",
+  "goals": [
+    {
+      "id": "goal-first-release",
+      "title": "Ship a first release",
+      "criterion": "A populated v1 upgrade passes rehearsal before announcement."
+    },
+    {
+      "id": "goal-upgrade",
+      "title": "Preserve existing installations",
+      "criterion": "Every account in the v1 fixture survives the upgrade."
+    }
+  ],
+  "missions": [
+    {
+      "id": "mission-engineering",
+      "title": "Verify the release candidate",
+      "project": "release-engineering",
+      "root_todo": "engineering"
+    },
+    {
+      "id": "mission-launch",
+      "title": "Rehearse and announce the release",
+      "project": "release-launch",
+      "root_todo": "launch"
+    }
+  ],
+  "actions": [
+    {
+      "id": "action-verify-fixture",
+      "title": "Read a v1 fixture with the release candidate",
+      "mission_id": "mission-engineering",
+      "goal_ids": [
+        "goal-first-release",
+        "goal-upgrade"
+      ],
+      "todo": "engineering/nested/verify"
+    },
+    {
+      "id": "action-rehearse",
+      "title": "Rehearse the populated v1 upgrade",
+      "mission_id": "mission-launch",
+      "goal_ids": [
+        "goal-first-release"
+      ],
+      "todo": "launch/rehearse"
+    },
+    {
+      "id": "action-announce",
+      "title": "Announce after the rehearsal passes",
+      "mission_id": "mission-launch",
+      "goal_ids": [
+        "goal-first-release"
+      ],
+      "todo": "launch/announce"
+    }
+  ],
+  "blocks": [
+    {
+      "prerequisite_id": "mission-engineering",
+      "dependent_id": "mission-launch"
+    }
+  ],
+  "hypotheses": [
+    {
+      "id": "hyp-v1-readable",
+      "mission_id": "mission-engineering",
+      "statement": "Passing the empty v1 fixture also covers populated installations."
+    }
+  ],
+  "on_invalidation": [
+    {
+      "hypothesis_id": "hyp-v1-readable",
+      "mission_id": "mission-engineering"
+    }
+  ],
+  "observations": [
+    {
+      "id": "obs-v1-loss",
+      "action_id": "action-rehearse",
+      "recorded_at": "2026-11-24T12:05:00Z",
+      "summary": "The populated v1 rehearsal read zero of one expected accounts.",
+      "invalidates": [
+        "hyp-v1-readable"
+      ],
+      "mem_cursor": "28"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "proof-v1-rehearsal",
+      "observation_id": "obs-v1-loss",
+      "uri": "upgrade-check.txt",
+      "sha256": "7c62021e0f68fae5bb4c21081f0b06298fe4b71e35ae8504c5da4a321eb0fe9a"
+    }
+  ],
+  "accepted_relaunches": []
+}

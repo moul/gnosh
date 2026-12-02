@@ -1,0 +1,36 @@
+swarm.goal-loop.v1alpha1 | local-fixture-simulator
+Preserve all sixteen package entries through the upgrade.
+Scope roadmap-release / goal-upgrade / mission-engineering, mem frame engineering
+Baseline 8/16 on fixture:upgrade-16/v1 (16 fixture checks before the three actions).
+
+Turn 1 | reader-v1 | human from message:demo-01
+Prompt  Try the compatibility reader. Keep the fixture set fixed and report which entries survive the upgrade.
+Context  obs:baseline at cursor 1, input fixture:upgrade-16/v1, trigger obs:baseline
+Expected at least 9. Observed 8 -> 12 (+4), goal 16.
+Evidence  sim:run-01 Gained engineering/verify-09, engineering/verify-10, engineering/verify-11, engineering/verify-12.
+Decision  continue. passing_verifications gained 4 and remains below 16. Repeat reader-v1.
+Resources planned / used  workers 1/1, checks 16/16, model calls 0/0.
+
+Turn 2 | reader-v1 | goal from goal-upgrade
+Prompt  Preserve all sixteen package entries through the upgrade. Enable the compatibility reader for v1 entries. Use fixture:upgrade-16/v1 in engineering at cursor 2. passing_verifications gained 4 and remains below 16. Repeat reader-v1. Raise passing_verifications from 12 to at least 13 (goal 16). Return the measurement and its evidence.
+Context  action:roadmap-release/goal-upgrade/mission-engineering/1/observation at cursor 2, input fixture:upgrade-16/v1, trigger action:roadmap-release/goal-upgrade/mission-engineering/1/revision
+Expected at least 13. Observed 12 -> 12 (+0), goal 16.
+Evidence  sim:run-02 The same verification frames passed and failed.
+Decision  switch_strategy. passing_verifications stayed at 12. Switch to reader-v2 for the next run.
+Resources planned / used  workers 1/1, checks 16/16, model calls 0/0.
+
+Turn 3 | reader-v2 | goal from goal-upgrade
+Prompt  Preserve all sixteen package entries through the upgrade. Try the v2 reader on the same packages. Use fixture:upgrade-16/v1 in engineering at cursor 3. passing_verifications stayed at 12. Switch to reader-v2 for the next run. Raise passing_verifications from 12 to at least 13 (goal 16). Return the measurement and its evidence.
+Context  action:roadmap-release/goal-upgrade/mission-engineering/2/observation at cursor 3, input fixture:upgrade-16/v1, trigger action:roadmap-release/goal-upgrade/mission-engineering/2/revision
+Expected at least 13. Observed 12 -> 10 (-2), goal 16.
+Evidence  sim:run-03 Gained engineering/verify-13, engineering/verify-14. Lost engineering/verify-09, engineering/verify-10, engineering/verify-11, engineering/verify-12.
+Decision  wait. passing_verifications fell from 12 to 10. Park until reader.updated, then reconsider reader-v1.
+Resources planned / used  workers 1/1, checks 16/16, model calls 0/0.
+
+A scheduler tick while parked created no action.
+Signal signal:other-mission (mission:another-project, cursor 5) accepted=false, goal waiting.
+Signal signal:already-seen (mission-engineering, cursor 4) accepted=false, goal waiting.
+Signal signal:reader-update (mission-engineering, cursor 5) accepted=true, goal ready.
+Signal signal:reader-update (mission-engineering, cursor 5) accepted=false, goal ready.
+Three actions used 3 simulated worker runs, 48 checks and 0 model calls.
+After parking and signal delivery, 0 additional runs, 0 checks, 0 model calls.

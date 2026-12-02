@@ -1,0 +1,7 @@
+{"at":"2026-12-01T21:28:52.297125562Z","kind":"halfway","worker_id":"alpha","worker_cursor":5,"daemon_revision":5}
+{"at":"2026-12-01T21:28:52.302630901Z","kind":"vm.stopped","worker_id":"alpha","worker_cursor":5,"daemon_revision":5}
+{"at":"2026-12-01T21:28:52.36530211Z","kind":"busy","worker_id":"bravo","worker_cursor":5,"daemon_revision":5}
+{"at":"2026-12-01T21:29:00.397934437Z","kind":"winner","worker_id":"bravo","worker_cursor":9,"daemon_revision":9}
+{"at":"2026-12-01T21:29:00.398116131Z","kind":"vm.resumed","worker_id":"alpha","worker_cursor":5,"daemon_revision":9}
+{"at":"2026-12-01T21:29:00.623197923Z","kind":"done/bravo","worker_id":"bravo","worker_cursor":10,"daemon_revision":10}
+{"at":"2026-12-01T21:29:00.64257874Z","kind":"done/alpha","worker_id":"alpha","worker_cursor":10,"daemon_revision":10}

@@ -1,0 +1,198 @@
+// Command swarm-gnosh adapts gnoshctl's background sessions to Swarm.
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
+)
+
+var uuid = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+func main() { driver.Main(call) }
+
+func cli(dir, env, defaultBin string, args ...string) *exec.Cmd {
+	bin := os.Getenv(env)
+	if bin == "" {
+		bin = defaultBin
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Stderr = os.Stderr
+	return cmd
+}
+
+func ctl(j swarm.Job, args ...string) *exec.Cmd {
+	return cli(j.Project, "SWARM_GNOSHCTL", "gnoshctl", args...)
+}
+
+type intent struct {
+	Mission    string `json:"mission_id"`
+	Action     string `json:"action_id"`
+	PromptHash string `json:"prompt_sha256"`
+}
+
+func launch(j swarm.Job, name string) (string, error) {
+	// gnoshctl start chooses its own session UUID. Once the intent exists
+	// only find is safe, even if the caller died before reading stdout.
+	path := filepath.Join(j.Control, j.Key+".json")
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return "", err
+	}
+	want := intent{j.Mission, j.Action, fmt.Sprintf("%x", sha256.Sum256([]byte(j.Prompt)))}
+	data, err := os.ReadFile(path)
+	var cmd *exec.Cmd
+	switch {
+	case err == nil:
+		var old intent
+		if json.Unmarshal(data, &old) != nil || old != want {
+			return "", errors.New("mismatched durable launch intent")
+		}
+		cmd = ctl(j, "find", name)
+	case errors.Is(err, os.ErrNotExist):
+		if err := driver.Write(path, want); err != nil {
+			return "", err
+		}
+		cmd = ctl(j, "start", name, j.Prompt)
+	default:
+		return "", err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("launch intent recorded; reconciling name %s: %w", name, err)
+	}
+	id := strings.TrimSpace(string(out))
+	if !uuid.MatchString(id) {
+		return "", errors.New("gnoshctl returned an invalid session id")
+	}
+	return id, nil
+}
+
+type agentRow struct {
+	ID    string `json:"sessionId"`
+	Name  string `json:"name"`
+	Cwd   string `json:"cwd"`
+	State string `json:"state"`
+}
+
+func call(verb string, j swarm.Job) (swarm.Report, error) {
+	name := "swarm-" + j.Key
+	r := swarm.Report{Key: j.Key, ID: j.SessionID}
+	if verb == "ensure" {
+		id, err := launch(j, name)
+		if err != nil {
+			return r, err
+		}
+		r.ID = id
+		r.Status = swarm.Running
+		return r, nil
+	}
+	if !uuid.MatchString(r.ID) {
+		return r, errors.New("missing or invalid Gnosh session id")
+	}
+	project, err := filepath.EvalSymlinks(j.Project)
+	if err != nil {
+		return r, err
+	}
+	out, err := cli(project, "GNOSHCTL_BIN", "gnosh", "agents", "--json", "--all", "--cwd", project).Output()
+	if err != nil {
+		return r, fmt.Errorf("list Gnosh sessions: %w", err)
+	}
+	var rows []agentRow
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return r, err
+	}
+	var matches []agentRow
+	for _, row := range rows {
+		if row.Name == name && row.Cwd == project {
+			matches = append(matches, row)
+		}
+	}
+	if len(matches) != 1 || matches[0].ID != r.ID {
+		return r, fmt.Errorf("cannot uniquely match session %s in project %s", r.ID, j.Mission)
+	}
+	switch state := matches[0].State; state {
+	case "working", "blocked":
+		r.Status = swarm.Running
+	case "failed", "stopped":
+		r.Status = swarm.Failed
+		r.Error = "Gnosh session " + state
+	case "done":
+		return result(j, r)
+	default:
+		return r, fmt.Errorf("unexpected Gnosh session state %q", state)
+	}
+	return r, nil
+}
+
+// Read only terminal runs. The client follows a live log indefinitely.
+// A single new session must have exactly one attributable terminal turn.
+func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
+	cmd := ctl(j, "events", r.ID)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return r, err
+	}
+	if err := cmd.Start(); err != nil {
+		return r, err
+	}
+	s := bufio.NewScanner(out)
+	s.Buffer(make([]byte, 16<<10), 1<<20)
+	count := 0
+	var invalid bool
+	for s.Scan() {
+		var event struct {
+			Type    string `json:"type"`
+			Session string `json:"session_id"`
+			Text    string `json:"result"`
+			IsError *bool  `json:"is_error"`
+		}
+		if err := json.Unmarshal(s.Bytes(), &event); err != nil {
+			invalid = true
+			continue
+		}
+		if event.Type != "result" {
+			continue
+		}
+		if event.Session != r.ID || event.IsError == nil {
+			invalid = true
+			continue
+		}
+		count++
+		if *event.IsError {
+			r.Status = swarm.Failed
+			r.Error = "Gnosh reported a failed turn: " + event.Text
+		} else {
+			r.Status = swarm.Succeeded
+			r.Text = event.Text
+		}
+	}
+	if err := s.Err(); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return r, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return r, err
+	}
+	if invalid || count != 1 {
+		return r, fmt.Errorf("expected one valid terminal event for session %s, got %d", r.ID, count)
+	}
+	return r, nil
+}

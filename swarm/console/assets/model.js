@@ -1,0 +1,101 @@
+"use strict";
+
+const protocol = "swarm-console/1";
+const states = {
+  open: "À faire", active: "En cours", done: "Terminé", blocked: "Bloqué",
+  waiting: "En attente", dropped: "Abandonné", failed: "Échec", unknown: "Inconnu"
+};
+
+function newModel() {
+  return {roadmap: {}, objectives: new Map(), missions: new Map(), events: [], source: "", cursor: 0, stream: ""};
+}
+
+function applyEvent(model, event) {
+  const {kind, id} = event;
+  if (kind === "roadmap") model.roadmap = event;
+  if (kind === "objective") model.objectives.set(id, event);
+  if (kind === "mission") {
+    model.missions.set(id, {...event, frames: new Map(), runs: new Map(), observations: new Map(),
+      results: new Map(), decisions: new Map(), changes: [], events: []});
+  }
+  const mission = model.missions.get(event.mission);
+  if (mission) {
+    mission.events.push(event);
+    switch (kind) {
+      case "frame":
+      case "plan.add":
+        mission.frames.set(id, {...event});
+        if (kind === "plan.add") mission.changes.push(event);
+        break;
+      case "frame.state":
+      case "plan.drop": {
+        const frame = mission.frames.get(id);
+        if (frame) frame.state = kind === "plan.drop" ? "dropped" : event.state;
+        if (kind === "plan.drop") mission.changes.push(event);
+        break;
+      }
+      case "run.started":
+        mission.runs.set(id, {...event, state: event.state || "active"});
+        break;
+      case "run.ended": {
+        const run = mission.runs.get(id);
+        if (run) run.state = event.state;
+        break;
+      }
+      case "observation": mission.observations.set(id, event); break;
+      case "result": mission.results.set(id, event); break;
+      case "decision": mission.decisions.set(id, event); break;
+      case "decision.resolved": mission.decisions.delete(id); break;
+    }
+  }
+  model.events.push(event);
+  model.cursor = event.seq;
+}
+
+function applyBatch(current, batch) {
+  if (batch.protocol !== protocol || typeof batch.stream !== "string" ||
+      !Number.isSafeInteger(batch.cursor) || !Array.isArray(batch.events)) throw Error("Contrat de lecture incompatible");
+  if (!batch.reset && current.stream && batch.stream !== current.stream) throw Error("Le flux a changé");
+  const start = batch.reset ? 0 : current.cursor;
+  const incoming = batch.events.filter(e => e.seq > start);
+  let next = start;
+  for (const e of incoming) {
+    if (e.seq !== ++next || typeof e.kind !== "string" || typeof e.id !== "string") throw Error("Séquence de reprise incomplète");
+  }
+  if (next !== batch.cursor) throw Error("Curseur incohérent");
+  const model = batch.reset ? newModel() : current;
+  model.source = batch.source;
+  model.stream = batch.stream;
+  incoming.forEach(e => applyEvent(model, e));
+  return model;
+}
+
+function missionState(m) {
+  if (!m) return "unknown";
+  const roots = [...m.frames.values()].filter(f => !f.parent);
+  if ([...m.runs.values()].some(r => r.state === "active")) return "active";
+  if (m.decisions.size) return "waiting";
+  if (roots.some(f => f.state === "failed")) return "failed";
+  if (roots.length && roots.every(f => f.state === "done" || f.state === "dropped")) {
+    return roots.every(f => f.state === "dropped") ? "dropped" : "done";
+  }
+  for (const state of ["blocked", "waiting", "active", "open"]) if (roots.some(f => f.state === state)) return state;
+  return "unknown";
+}
+
+function objectiveState(o) {
+  const members = (o.missions || []).map(id => missionState(model.missions.get(id)));
+  if (members.includes("active")) return "active";
+  if (members.length && members.every(s => s === "done")) return "done";
+  if (members.includes("failed")) return "failed";
+  if ((o.requires || []).some(key => {
+    const parent = model.objectives.get(key);
+    return !parent || !(parent.missions || []).length || parent.missions.some(id => missionState(model.missions.get(id)) !== "done");
+  })) return "blocked";
+  return members.find(s => s !== "done") || "unknown";
+}
+
+const allRuns = () => [...model.missions.values()].flatMap(m => [...m.runs.values()].map(run => ({m,run})));
+const activeRuns = () => allRuns().filter(({run}) => run.state === "active");
+const decisions = () => [...model.missions.values()].flatMap(m => [...m.decisions.values()].map(d => ({m,d})));
+const entries = m => [...m.values()];

@@ -1,0 +1,40 @@
+{
+  "schema": "swarm.mem-read/v1alpha1",
+  "projects": [
+    {
+      "project": "release-engineering",
+      "cursor": "17",
+      "todos": [
+        {
+          "id": "engineering",
+          "state": "done",
+          "result": "Empty v1 fixture passed."
+        },
+        {
+          "id": "engineering/nested/verify",
+          "state": "done",
+          "result": "The empty v1 fixture opened."
+        }
+      ]
+    },
+    {
+      "project": "release-launch",
+      "cursor": "29",
+      "todos": [
+        {
+          "id": "launch",
+          "state": "waiting"
+        },
+        {
+          "id": "launch/rehearse",
+          "state": "done",
+          "result": "Captured a failing upgrade of a populated v1 fixture."
+        },
+        {
+          "id": "launch/announce",
+          "state": "waiting"
+        }
+      ]
+    }
+  ]
+}

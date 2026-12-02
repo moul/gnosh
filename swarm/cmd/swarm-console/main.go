@@ -1,0 +1,128 @@
+// Command swarm-console serves the read-only Swarm console.
+//
+// With -data it also runs swarmd in-process on that state directory, so one
+// binary is enough for a test deploy. The default driver is the built-in
+// deterministic simulator (this executable re-invoked as a driver); pass
+// -driver to use another adapter such as swarm-gnosh.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/console"
+	"github.com/gnosh-ai/gnosh/swarm/internal/daemon"
+	"github.com/gnosh-ai/gnosh/swarm/internal/sim"
+)
+
+func main() {
+	if sim.Invoked(os.Args) {
+		sim.Main()
+		return
+	}
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "swarm-console:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	listen := flag.String("listen", "127.0.0.1:7341", "HTTP listen address; a loopback address also requires a loopback Host header")
+	data := flag.String("data", "", "state directory: run swarmd in-process there and show its missions")
+	socket := flag.String("daemon-socket", "", "show the missions of an external swarmd through its Unix socket")
+	roadmap := flag.String("roadmap", "", "optional roadmap metadata (JSON) for daemon mode")
+	step := flag.Duration("step", 12*time.Second, "demo mode: delay between synthetic journal events (0 freezes it)")
+	export := flag.String("export", "", "write the synthetic, offline HTML demo to this file and exit")
+	drv := flag.String("driver", "", "with -data: engine adapter executable (default: built-in simulator)")
+	engineID := flag.String("engine-id", "", "with -data: stable backend/profile identity (default sim-v1 for the simulator)")
+	workers := flag.Int("workers", 2, "with -data: maximum concurrent engine sessions")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", flag.Arg(0))
+	}
+	if *export != "" {
+		if *socket != "" || *roadmap != "" || *data != "" {
+			return errors.New("the offline export takes only demonstration data")
+		}
+		return console.Export(*export)
+	}
+	if *data != "" && *socket != "" {
+		return errors.New("-data and -daemon-socket are exclusive")
+	}
+	if *data == "" && (*drv != "" || *engineID != "") {
+		return errors.New("-driver and -engine-id require -data")
+	}
+	host, _, err := net.SplitHostPort(*listen)
+	if err != nil {
+		return fmt.Errorf("listen address: %w", err)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	daemonDone := make(chan error, 1)
+	if *data != "" {
+		state, err := filepath.Abs(*data)
+		if err != nil {
+			return err
+		}
+		if n := len(daemon.Socket(state)); n > 100 {
+			return fmt.Errorf("data directory path too long for a Unix socket (%d bytes); use a shorter path", n)
+		}
+		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second}
+		if cfg.Driver == "" {
+			if cfg.Driver, err = os.Executable(); err != nil {
+				return err
+			}
+			if cfg.EngineID == "" {
+				cfg.EngineID = "sim-v1"
+			}
+		}
+		if err := cfg.Validate(); err != nil {
+			return err
+		}
+		ready := make(chan struct{})
+		go func() { daemonDone <- daemon.Run(ctx, cfg, func(string) { close(ready) }) }()
+		select {
+		case <-ready:
+		case err := <-daemonDone:
+			return fmt.Errorf("swarmd: %w", err)
+		}
+		*socket = daemon.Socket(state)
+		fmt.Fprintf(os.Stderr, "swarmd: %s\n", *socket)
+	}
+
+	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, Step: *step, LoopbackOnly: console.Loopback(host)})
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("http://%s\n", ln.Addr())
+	consoleDone := make(chan error, 1)
+	go func() { consoleDone <- console.Serve(ctx, ln, handler) }()
+	select {
+	case err = <-consoleDone:
+		cancel()
+		if *data != "" {
+			if derr := <-daemonDone; err == nil {
+				err = derr
+			}
+		}
+	case err = <-daemonDone:
+		cancel()
+		if cerr := <-consoleDone; err == nil {
+			err = cerr
+		}
+	}
+	return err
+}

@@ -1,0 +1,71 @@
+{
+  "mission_id": "release-demo",
+  "action_id": "verify-sum",
+  "status": "succeeded",
+  "canonical_result_id": "bravo-2",
+  "decision_revision": 9,
+  "stream_revision": 10,
+  "native_readback": {
+    "backend": "swarmd",
+    "mission": {
+      "id": "release-demo",
+      "revision": 2,
+      "status": "succeeded",
+      "actions": [
+        {
+          "id": "verify-sum",
+          "kind": "input",
+          "status": "succeeded",
+          "end_revision": 2,
+          "proof": {
+            "text": "result=bravo-2 worker=bravo attempt=2 sum(1..100)=5050",
+            "sha256": "1f0a236caad18a9232118f36263994df81471401d3b2c8db3183de46744a63a9"
+          }
+        }
+      ]
+    }
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "worker_id": "alpha",
+      "grant_revision": 4,
+      "lease_until": "2026-12-01T21:29:00.207550935Z",
+      "expired_revision": 6,
+      "result_revision": 10,
+      "disposition": "result.late",
+      "reason": "grant_superseded",
+      "proof": {
+        "id": "alpha-1",
+        "through": 100,
+        "total": 5050
+      }
+    },
+    {
+      "attempt": 2,
+      "worker_id": "bravo",
+      "grant_revision": 7,
+      "lease_until": "2026-12-01T21:29:08.258580698Z",
+      "result_revision": 9,
+      "disposition": "result.accepted",
+      "reason": "current_unexpired_grant",
+      "proof": {
+        "id": "bravo-2",
+        "through": 100,
+        "total": 5050
+      }
+    }
+  ],
+  "members": [
+    {
+      "worker_id": "alpha",
+      "linux_boot_id": "0f48311d-da81-417f-895e-850b703db8aa",
+      "observed_through": 10
+    },
+    {
+      "worker_id": "bravo",
+      "linux_boot_id": "fd698198-fefe-4fc2-b624-e64bfc591332",
+      "observed_through": 10
+    }
+  ]
+}
