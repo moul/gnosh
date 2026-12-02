@@ -42,6 +42,22 @@ without a checkout or without changes — and appends a summary to the report:
 log with its `diff --stat`, and any uncommitted change. git is run with
 `GIT_TERMINAL_PROMPT=0` and every other `GIT_*` variable removed.
 
+## Permissions
+
+A background session has nobody to answer a question, so its profile uses
+`dontAsk`: anything not allowed is refused, never queued. Allow `Read(./**)`
+and `Edit(./**)` to keep it inside the mission checkout; deny both on
+`./.git/**` and `./**/.git/**`, where git config and hooks would turn an edit
+into code execution. No shell and no git command either: `commit -F` and
+`add --pathspec-from-file` read outside the checkout, so the driver commits.
+
+```json
+{"permissions": {"defaultMode": "dontAsk",
+  "allow": ["Read(./**)", "Edit(./**)"],
+  "deny": ["Bash", "Read(./.git/**)", "Read(./**/.git/**)",
+           "Edit(./.git/**)", "Edit(./**/.git/**)"]}}
+```
+
 ## Tokens
 
 Usage comes from the one `result` event of `gnoshctl events <session id>`; a

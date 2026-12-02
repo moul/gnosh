@@ -59,7 +59,7 @@ func TestEngineVersion(t *testing.T) {
 	}{
 		{"SWARM_GNOSH_VERSION wins", "v9.9.9", false, "v9.9.9"},
 		{"first line cut to 80 bytes", "", true, long[:80]},
-		{"gnoshctl missing", "", false, "gnosh"},
+		{"gnosh binary missing", "", false, "gnosh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := missing
