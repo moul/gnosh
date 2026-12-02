@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -95,10 +96,10 @@ func checkoutSummary(dir string) string {
 	var b strings.Builder
 	branch, _ := git(dir, "branch", "--show-current")
 	log, _ := git(dir, "log", "--oneline", "--no-decorate", baseRef+"..HEAD")
-	n := 0
-	if log != "" {
-		n = strings.Count(log, "\n") + 1
-	}
+	// The log is only for display: a subject may hold a line break, so the
+	// count comes from rev-list, and is 0 whenever it cannot be read.
+	count, _ := git(dir, "rev-list", "--count", baseRef+"..HEAD")
+	n, _ := strconv.Atoi(count)
 	head, _ := git(dir, "rev-parse", "--short", "HEAD")
 	fmt.Fprintf(&b, "Checkout: %d commit(s) on %s, head %s.\n", n, branch, head)
 	if log != "" {

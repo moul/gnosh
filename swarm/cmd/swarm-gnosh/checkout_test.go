@@ -39,11 +39,21 @@ func TestCheckout(t *testing.T) {
 	if err := commitWork(dir, "m1", "act"); err != nil {
 		t.Fatal(err)
 	}
+	// A second commitWork on a second file adds a second commit.
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitWork(dir, "m1", "act2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkoutSummary(dir); !strings.Contains(got, "2 commit(s)") {
+		t.Errorf("summary after a second commit %q lacks %q", got, "2 commit(s)")
+	}
 	if err := commitWork(dir, "m1", "act"); err != nil { // clean tree: no second commit
 		t.Fatal(err)
 	}
 	got := checkoutSummary(dir)
-	for _, want := range []string{"1 commit(s) on mission/m1", "swarm: m1/act", "a.txt"} {
+	for _, want := range []string{"2 commit(s) on mission/m1", "swarm: m1/act", "a.txt"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary %q lacks %q", got, want)
 		}
