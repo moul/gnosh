@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
@@ -160,6 +161,33 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	return r, nil
 }
 
+type resultEvent struct {
+	Type    string  `json:"type"`
+	Session string  `json:"session_id"`
+	Text    string  `json:"result"`
+	IsError *bool   `json:"is_error"`
+	Model   string  `json:"model"`
+	CostUSD float64 `json:"total_cost_usd"`
+	Usage   struct {
+		Input       int64 `json:"input_tokens"`
+		Output      int64 `json:"output_tokens"`
+		CacheCreate int64 `json:"cache_creation_input_tokens"`
+		CacheRead   int64 `json:"cache_read_input_tokens"`
+	} `json:"usage"`
+}
+
+// usage is the attempt receipt the autopilot budgets count: every token the
+// turn consumed, cached or not, and its reported cost in millionths of USD.
+func (e resultEvent) usage() *autopilot.Usage {
+	u := e.Usage
+	tokens := u.Input + u.Output + u.CacheCreate + u.CacheRead
+	cost := int64(e.CostUSD*1e6 + 0.5)
+	if tokens < 0 || cost < 0 {
+		return nil
+	}
+	return &autopilot.Usage{Tokens: tokens, CostMicros: cost}
+}
+
 // Read only terminal runs. The client follows a live log indefinitely.
 // A single new session must have exactly one attributable terminal turn.
 func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
@@ -176,13 +204,7 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 	count := 0
 	var invalid bool
 	for s.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Session string `json:"session_id"`
-			Text    string `json:"result"`
-			IsError *bool  `json:"is_error"`
-			Model   string `json:"model"`
-		}
+		var event resultEvent
 		if err := json.Unmarshal(s.Bytes(), &event); err != nil {
 			invalid = true
 			continue
@@ -199,6 +221,7 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 		// outcome, and the engine version and model that ran it.
 		code := 0
 		r.Model, r.EngineVersion = event.Model, engineVersion()
+		r.Usage = event.usage()
 		if *event.IsError {
 			code = 1
 			r.Status, r.Outcome = swarm.Failed, swarm.OutcomeFailed

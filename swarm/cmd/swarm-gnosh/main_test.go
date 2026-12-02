@@ -1,0 +1,29 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+)
+
+func TestResultUsage(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want *autopilot.Usage
+	}{
+		{`{"type":"result","total_cost_usd":0,"usage":{"input_tokens":10055,"output_tokens":23}}`, &autopilot.Usage{Tokens: 10078}},
+		{`{"type":"result","total_cost_usd":0.0125,"usage":{"input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}`, &autopilot.Usage{Tokens: 130, CostMicros: 12500}},
+		{`{"type":"result"}`, &autopilot.Usage{}},
+		{`{"type":"result","usage":{"input_tokens":-1}}`, nil},
+	} {
+		var e resultEvent
+		if err := json.Unmarshal([]byte(tc.line), &e); err != nil {
+			t.Fatal(err)
+		}
+		got := e.usage()
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("%s: got %+v, want %+v", tc.line, got, tc.want)
+		}
+	}
+}
