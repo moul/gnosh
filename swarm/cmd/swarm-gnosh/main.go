@@ -258,6 +258,9 @@ func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
 		} else {
 			r.Status, r.Outcome = swarm.Succeeded, swarm.OutcomeSucceeded
 			r.Text = event.Text
+			if err := commitWork(j.Project, j.Mission, j.Action); err != nil {
+				return r, fmt.Errorf("commit mission work: %w", err)
+			}
 			if sum := checkoutSummary(j.Project); sum != "" {
 				r.Text += "\n\n" + sum
 			}

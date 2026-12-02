@@ -36,14 +36,14 @@ func TestCheckout(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := git(dir, "add", "a.txt"); err != nil {
+	if err := commitWork(dir, "m1", "act"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := git(dir, "commit", "-q", "-m", "add a"); err != nil {
+	if err := commitWork(dir, "m1", "act"); err != nil { // clean tree: no second commit
 		t.Fatal(err)
 	}
 	got := checkoutSummary(dir)
-	for _, want := range []string{"1 commit(s) on mission/m1", "add a", "a.txt"} {
+	for _, want := range []string{"1 commit(s) on mission/m1", "swarm: m1/act", "a.txt"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary %q lacks %q", got, want)
 		}

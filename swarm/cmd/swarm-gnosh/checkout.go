@@ -16,7 +16,8 @@ const baseRef = "refs/swarm/base"
 // checkout gives a mission a writable clone of SWARM_GNOSH_CHECKOUT, at
 // SWARM_GNOSH_CHECKOUT_REF when set, before its first session. The clone has
 // no remote at all: work stays as local commits on branch mission/<mission>
-// until somebody outside the session collects them. Without the variable the
+// until somebody outside the session collects them. The driver, not the
+// session, commits what the session changed (commitWork). Without the variable the
 // mission directory stays empty, as before.
 func checkout(dir, mission string) error {
 	src := os.Getenv("SWARM_GNOSH_CHECKOUT")
@@ -64,6 +65,26 @@ func checkout(dir, mission string) error {
 	return os.Rename(tmp, dir)
 }
 
+// commitWork records what a finished session left in its checkout as one
+// commit with a fixed message. The session itself is given no git command:
+// git's own flags (commit -F, add --pathspec-from-file) and environment can
+// read or run things outside the mission, so committing is the driver's job.
+// No-op without a checkout or without changes.
+func commitWork(dir, mission, action string) error {
+	if _, err := git(dir, "rev-parse", "--verify", "-q", baseRef); err != nil {
+		return nil
+	}
+	if dirty, err := git(dir, "status", "--porcelain"); err != nil || dirty == "" {
+		return err
+	}
+	if _, err := git(dir, "add", "-A", "--", "."); err != nil {
+		return err
+	}
+	_, err := git(dir, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify",
+		"-m", fmt.Sprintf("swarm: %s/%s", mission, action))
+	return err
+}
+
 // checkoutSummary is what a finished session left in its checkout: the
 // commits on top of the base, the diff stat, and any uncommitted change.
 // Empty when the mission has no checkout.
@@ -95,7 +116,12 @@ func checkoutSummary(dir string) string {
 func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = []string{"GIT_TERMINAL_PROMPT=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil {
