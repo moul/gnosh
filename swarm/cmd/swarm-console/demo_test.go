@@ -116,6 +116,10 @@ func TestSeedDemoFastClock(t *testing.T) {
 
 	stop(cmd)
 	cmd, stderr = start()
+	// The seed line is logged after the health check answers, so wait for it.
+	for i := 0; i < 200 && !strings.Contains(stderr.String(), "missions submitted"); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
 	if !strings.Contains(stderr.String(), "0 missions submitted") || strings.Contains(stderr.String(), "finished missions") {
 		t.Fatalf("restart seeded again:\n%s", stderr.String())
 	}
