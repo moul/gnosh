@@ -525,6 +525,9 @@ func runIsFor(pid int, id string) bool {
 	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil {
 		return strings.Contains(string(data), id)
 	}
+	if line, ok := procCommandLine(pid); ok {
+		return strings.Contains(line, id)
+	}
 	// -ww: the whole command line. Without a terminal to fit, ps may cut
 	// it to 79 columns, before the session's id, which a run's command
 	// line names last (the relay review of 2026-11-19).
