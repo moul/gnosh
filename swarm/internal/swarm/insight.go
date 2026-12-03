@@ -388,7 +388,7 @@ func CheckArea(id string) string {
 		return "security"
 	case "store", "replay", "clock":
 		return "storage"
-	case "driver", "driver-errors", "retries":
+	case "driver", "driver-errors", "retries", "workers":
 		return "driver"
 	}
 	return "scheduler"
@@ -425,6 +425,7 @@ type Insight struct {
 	Poll       time.Duration
 	StuckAfter time.Duration // a lease older than this is amber, three times older red
 	Started    time.Time
+	Pool       Pool         // optional: remote workers, reported by the doctor
 	beat       atomic.Int64 // unix nanoseconds of the scheduler's last step
 }
 
@@ -507,6 +508,30 @@ func (s *Store) Doctor(in *Insight) Doctor {
 		} else {
 			add("driver", "Driver reachable", Green, filepath.Base(in.Driver)+" is executable", "")
 		}
+	}
+
+	if in.Pool != nil {
+		var seen []string
+		up := 0
+		ws := in.Pool.Workers()
+		for _, w := range ws {
+			ago := "never seen"
+			if !w.LastSeen.IsZero() {
+				ago = "seen " + round(now.Sub(w.LastSeen)) + " ago"
+			}
+			if w.Connected {
+				up++
+			}
+			seen = append(seen, fmt.Sprintf("%s %s, %d calls", w.Name, ago, w.Calls))
+		}
+		status := Green
+		switch {
+		case up == 0:
+			status = Red
+		case up < len(ws):
+			status = Amber
+		}
+		add("workers", "Remote workers connected", status, fmt.Sprintf("%d of %d: %s", up, len(ws), strings.Join(seen, "; ")), "start the missing swarm-worker processes and check they reach the hub")
 	}
 
 	// Leases: when did each active action start, from the journal.

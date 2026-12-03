@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,9 +24,13 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/internal/daemon"
 	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
 	"github.com/gnosh-ai/gnosh/swarm/internal/logring"
+	"github.com/gnosh-ai/gnosh/swarm/internal/remote"
 	"github.com/gnosh-ai/gnosh/swarm/internal/sim"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
+
+// workerPrefix is where remote workers poll the hub.
+const workerPrefix = "/worker/v1"
 
 func main() {
 	if sim.Invoked(os.Args) {
@@ -53,6 +58,7 @@ func run() error {
 	seedDemo := flag.Bool("seed-demo", false, "with -data: on an empty store, write a week of history and submit the English \"v2.0 launch\" programme, played by the built-in simulator and a scripted director")
 	demoSpeed := flag.Float64("demo-speed", 1, "with -seed-demo: divide every scripted duration by this factor")
 	demoSeed := flag.Int64("demo-seed", 2026, "with -seed-demo: seed of the synthetic history")
+	workerTokens := flag.String("worker-tokens", "", "with -data: file of \"name sha256:<hex>\" lines; enables remote workers under "+workerPrefix+" and the project driver \"remote\"")
 	flag.Parse()
 	workersSet := false
 	flag.Visit(func(f *flag.Flag) { workersSet = workersSet || f.Name == "workers" })
@@ -74,8 +80,15 @@ func run() error {
 	if *data != "" && *socket != "" {
 		return errors.New("-data and -daemon-socket are exclusive")
 	}
-	if *data == "" && (*drv != "" || *engineID != "" || *seedDemo) {
-		return errors.New("-driver, -engine-id and -seed-demo require -data")
+	if *data == "" && (*drv != "" || *engineID != "" || *seedDemo || *workerTokens != "") {
+		return errors.New("-driver, -engine-id, -seed-demo and -worker-tokens require -data")
+	}
+	var hub *remote.Hub
+	if *workerTokens != "" {
+		var err error
+		if hub, err = remote.LoadTokens(*workerTokens); err != nil {
+			return err
+		}
 	}
 	var roadmapJSON []byte
 	if *seedDemo {
@@ -111,6 +124,9 @@ func run() error {
 			return fmt.Errorf("data directory path too long for a Unix socket (%d bytes); use a shorter path", n)
 		}
 		cfg := daemon.Config{State: state, Driver: *drv, EngineID: *engineID, Workers: *workers, Poll: 500 * time.Millisecond, CallTimeout: 20 * time.Second, Log: logs}
+		if hub != nil {
+			cfg.Remote = hub
+		}
 		fresh := false
 		// A store written before projects becomes the "demo" project here.
 		project := swarm.ProjectDir(state, swarm.DefaultProject)
@@ -175,6 +191,14 @@ func run() error {
 	handler, err := console.Handler(console.Config{DaemonSocket: *socket, Roadmap: *roadmap, RoadmapJSON: roadmapJSON, Step: *step, LoopbackOnly: loopback, IdentityHeader: *identityHeader, Admins: *admins, Log: logs})
 	if err != nil {
 		return err
+	}
+	if hub != nil {
+		// Workers authenticate with their own bearer token, never with the
+		// console's identity header, so their routes sit beside the console.
+		mux := http.NewServeMux()
+		mux.Handle(workerPrefix+"/", http.StripPrefix(workerPrefix, hub.Handler()))
+		mux.Handle("/", handler)
+		handler = mux
 	}
 	fmt.Printf("http://%s\n", ln.Addr())
 	consoleDone := make(chan error, 1)

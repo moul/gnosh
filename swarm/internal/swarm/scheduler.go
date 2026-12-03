@@ -144,6 +144,11 @@ func (s *Scheduler) step(ctx context.Context) error {
 			break
 		}
 		worker := ""
+		if pool, ok := s.Engine.(Pool); ok {
+			if worker = pool.Idle(busy); worker == "" {
+				break
+			}
+		}
 		for n := 1; worker == ""; n++ {
 			if w := fmt.Sprintf("w%d", n); !busy[w] {
 				worker = w
@@ -185,7 +190,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 
 func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 	a := item.action
-	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.project), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID, Attempt: a.Attempt}
+	job := Job{Key: a.RunKey, Mission: item.mission, Action: a.ID, Project: s.Store.Project(item.project), Control: s.Store.Control(item.mission), Prompt: a.Prompt, SessionID: a.SessionID, Attempt: a.Attempt, Worker: a.Worker}
 	verb := "inspect"
 	if a.Status == Starting {
 		verb = "ensure"

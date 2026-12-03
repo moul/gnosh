@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 )
@@ -23,6 +24,7 @@ type Job struct {
 	Prompt    string `json:"prompt"`
 	SessionID string `json:"session_id,omitempty"`
 	Attempt   int    `json:"attempt,omitempty"` // 1-based attempt of the action this run is
+	Worker    string `json:"worker,omitempty"`  // the worker the attempt is pinned to
 }
 
 type Report struct {
@@ -45,6 +47,31 @@ type Report struct {
 
 type Engine interface {
 	Call(context.Context, string, Job) (Report, error)
+}
+
+// RemoteDriver is the project driver value that runs sessions on remote
+// workers instead of a local executable.
+const RemoteDriver = "remote"
+
+// Pool is an Engine whose workers are named processes rather than local
+// seats. The scheduler asks it for an idle worker instead of numbering one,
+// and every later call of the attempt carries that name in Job.Worker.
+type Pool interface {
+	Engine
+	// Idle names a connected worker holding no attempt in busy, or "".
+	Idle(busy map[string]bool) string
+	Workers() []WorkerStatus
+}
+
+// WorkerStatus is what a Pool knows of one of its workers.
+type WorkerStatus struct {
+	Name      string    `json:"name"`
+	Connected bool      `json:"connected"`
+	LastSeen  time.Time `json:"last_seen,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Calls     int       `json:"calls"`
+	Errors    int       `json:"errors"`
+	Last      string    `json:"last_run_key,omitempty"`
 }
 
 // Driver is a local executable, always invoked directly with one fixed verb.

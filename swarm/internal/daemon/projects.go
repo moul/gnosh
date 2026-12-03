@@ -46,6 +46,17 @@ type projects struct {
 	all    map[string]*runtime
 }
 
+// resolve accepts RemoteDriver when the daemon has a worker pool.
+func (p *projects) resolve(driver string) (string, error) {
+	if driver == swarm.RemoteDriver {
+		if p.cfg.Remote == nil {
+			return "", errors.New("no remote worker pool is configured")
+		}
+		return driver, nil
+	}
+	return resolve(driver)
+}
+
 func resolve(driver string) (string, error) {
 	path, err := exec.LookPath(driver)
 	if err != nil {
@@ -63,9 +74,14 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 	if meta.Engine != "" {
 		engine = meta.Engine
 	}
-	path, err := resolve(driver)
+	path, err := p.resolve(driver)
 	if err != nil {
 		return nil, fmt.Errorf("project %s: %w", meta.ID, err)
+	}
+	var eng swarm.Engine = swarm.Driver{Path: path}
+	insight := &swarm.Insight{Socket: p.sock, Driver: path, Workers: p.cfg.Workers, Poll: p.cfg.Poll, StuckAfter: p.cfg.StuckAfter, Started: time.Now()}
+	if path == swarm.RemoteDriver {
+		eng, insight.Driver, insight.Pool = p.cfg.Remote, "", p.cfg.Remote
 	}
 	s, err := swarm.Open(swarm.ProjectDir(p.cfg.State, meta.ID), engine)
 	if err != nil {
@@ -104,8 +120,8 @@ func (p *projects) start(meta swarm.Project) (*runtime, error) {
 		}
 		log.Add(logring.Entry{At: e.At, Level: level, Source: "swarmd", Mission: e.Mission, Action: e.Action, Session: e.Session, Message: fmt.Sprintf("%srev %d %s %s", prefix, e.Rev, e.Action, what)})
 	})
-	insight := &swarm.Insight{Log: log, Socket: p.sock, Driver: path, Workers: p.cfg.Workers, Poll: p.cfg.Poll, StuckAfter: p.cfg.StuckAfter, Started: time.Now()}
-	sched := &swarm.Scheduler{Store: s, Engine: swarm.Driver{Path: path}, Workers: p.cfg.Workers, Poll: p.cfg.Poll, CallTimeout: p.cfg.CallTimeout, Wake: make(chan struct{}, 1), Insight: insight}
+	insight.Log = log
+	sched := &swarm.Scheduler{Store: s, Engine: eng, Workers: p.cfg.Workers, Poll: p.cfg.Poll, CallTimeout: p.cfg.CallTimeout, Wake: make(chan struct{}, 1), Insight: insight}
 	if p.cfg.Planner != "" {
 		sched.Planner = swarm.Driver{Path: p.cfg.Planner}.Plan
 	}
@@ -264,7 +280,7 @@ func (p *projects) handler() http.Handler {
 			return
 		}
 		if meta.Driver != "" {
-			if _, err := resolve(meta.Driver); err != nil {
+			if _, err := p.resolve(meta.Driver); err != nil {
 				fail(w, fmt.Errorf("%w: %v", swarm.ErrInvalid, err))
 				return
 			}
@@ -297,7 +313,7 @@ func (p *projects) handler() http.Handler {
 			return
 		}
 		if body.Driver != "" {
-			if _, err := resolve(body.Driver); err != nil {
+			if _, err := p.resolve(body.Driver); err != nil {
 				fail(w, fmt.Errorf("%w: %v", swarm.ErrInvalid, err))
 				return
 			}

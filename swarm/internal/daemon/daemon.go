@@ -29,6 +29,7 @@ type Config struct {
 	Log          *logring.Ring // optional: where swarmd and driver lines go
 	StuckAfter   time.Duration // the doctor flags a lease older than this (default 10 minutes)
 	DefaultTitle string        // title of the default project when it is created (default "Demo")
+	Remote       swarm.Pool    // optional: the workers a project with driver "remote" runs on
 }
 
 // Validate checks the configuration.
