@@ -106,6 +106,7 @@ func (e *ending) failed() bool {
 // ended. For a command on another machine the process is the ssh that
 // carries it, and what is said here of the shell is true of that ssh.
 type job struct {
+	receiptID   string // originating call, including calls started in the background
 	m           *Manager
 	callID      string // the tool call waiting for it, if it started in the foreground
 	command     string
@@ -125,12 +126,15 @@ type job struct {
 
 	spool int64 // how much of the output the output file may hold, when the command has a limit of its own; 0 for the manager's
 
-	cmd     *exec.Cmd
-	pid     int      // the shell's process id, which is also its process group and its session
-	pipe    *os.File // our end of the pipe the command's output comes through
-	out     *output
-	cwdFile string // where the shell writes the directory it ends in
-	cmdFile string // the command itself, when it was too long to pass as an argument
+	cmd            *exec.Cmd
+	pid            int      // the shell's process id, which is also its process group and its session
+	pipe           *os.File // our end of the pipe the command's output comes through
+	errPipe        *os.File
+	stdout, stderr []byte // bounded raw streams, guarded by intake
+	streamCut      bool
+	out            *output
+	cwdFile        string // where the shell writes the directory it ends in
+	cmdFile        string // the command itself, when it was too long to pass as an argument
 	// sandboxed says the command runs inside the sandbox
 	// (Options.Sandbox), and sandboxEnv is what the sandbox sets beside
 	// the command's own variables.
@@ -212,13 +216,13 @@ func (j *job) launch(dir, name string) error {
 		return err
 	}
 
-	// One pipe takes both stdout and stderr, so the two stay in the order
-	// they were written in.
+	// Normally one pipe preserves the write order of stdout and stderr.
 	r, w, err := os.Pipe()
 	if err != nil {
 		return fail(fmt.Errorf("shelltool: making the output pipe: %w", err))
 	}
 	var cmd *exec.Cmd
+	var stderrEnd *os.File
 	var said, saidEnd *os.File // the pipe for what ssh itself says, and its writing end
 	if j.host == nil {
 		j.cwdFile = filepath.Join(dir, name+".cwd")
@@ -246,6 +250,15 @@ func (j *job) launch(dir, name string) error {
 		}
 		cmd = exec.Command(argv[0], argv[1:]...)
 		cmd.Stdout, cmd.Stderr = w, w
+		if m.opt.SeparateOutput {
+			j.errPipe, stderrEnd, err = os.Pipe()
+			if err != nil {
+				r.Close()
+				w.Close()
+				return fail(err)
+			}
+			cmd.Stderr = stderrEnd
+		}
 	} else {
 		// The command's own two streams are joined on the other machine
 		// and come down ssh's standard output. ssh's standard error is
@@ -277,11 +290,17 @@ func (j *job) launch(dir, name string) error {
 	j.started = m.opt.Now()
 	err = cmd.Start()
 	w.Close()
+	if stderrEnd != nil {
+		stderrEnd.Close()
+	}
 	if saidEnd != nil {
 		saidEnd.Close()
 	}
 	if err != nil {
 		r.Close()
+		if j.errPipe != nil {
+			j.errPipe.Close()
+		}
 		if said != nil {
 			said.Close()
 		}
@@ -294,6 +313,9 @@ func (j *job) launch(dir, name string) error {
 		cmd.Process.Kill()
 		cmd.Wait()
 		r.Close()
+		if j.errPipe != nil {
+			j.errPipe.Close()
+		}
 		if said != nil {
 			said.Close()
 		}
@@ -336,17 +358,50 @@ func (j *job) pump() {
 	defer j.m.settle(j)
 	defer close(j.pumped)
 	defer j.out.closeFile()
-	defer j.pipe.Close()
+	defer j.closePipes()
 	if j.m.pumpDelay > 0 {
 		time.Sleep(j.m.pumpDelay)
 	}
-	j.readOutput(make([]byte, pumpBufferBytes))
+	if j.errPipe != nil {
+		var drain sync.WaitGroup
+		drain.Go(func() { j.readOutput(j.errPipe, make([]byte, pumpBufferBytes)) })
+		defer drain.Wait()
+	}
+	j.readOutput(j.pipe, make([]byte, pumpBufferBytes))
+}
+
+func (j *job) closePipes() {
+	j.pipe.Close()
+	if j.errPipe != nil {
+		j.errPipe.Close()
+	}
+}
+
+func (j *job) streamMeta(meta map[string]any) {
+	if j.errPipe == nil {
+		return
+	}
+	j.intake.Lock()
+	defer j.intake.Unlock()
+	meta["stdout"], meta["stderr"] = string(j.stdout), string(j.stderr)
+	if j.streamCut {
+		meta["streamTruncated"] = true
+	}
 }
 
 // take takes in a piece of the command's output: into the output, to
 // whoever is watching live, and against the limit on how much a command
 // may print. It is called with intake held.
-func (j *job) take(p []byte) {
+func (j *job) take(pipe *os.File, p []byte) {
+	if j.errPipe != nil {
+		dst := &j.stdout
+		if pipe == j.errPipe {
+			dst = &j.stderr
+		}
+		n := min(len(p), (48<<10)-len(*dst))
+		*dst = append(*dst, p[:n]...)
+		j.streamCut = j.streamCut || n < len(p)
+	}
 	total := j.out.add(p)
 	if s := j.sink.Load(); s != nil {
 		s.write(p)
@@ -493,7 +548,7 @@ func (j *job) finish(why endReason, limit time.Duration) {
 			// holds the pipe now has left the session (or would not die).
 			// Stop listening to it.
 			e.escaped = len(e.alive) == 0
-			j.pipe.Close()
+			j.closePipes()
 			waitFor(j.pumped, m.opt.PipeGrace)
 		}
 	}
@@ -550,7 +605,7 @@ func (j *job) finish(why endReason, limit time.Duration) {
 		// now rather than kept on the books.
 		e.swept = true
 		m.sweep(j.pid, e.left)
-		j.pipe.Close()
+		j.closePipes()
 		waitFor(j.pumped, m.opt.PipeGrace)
 	}
 

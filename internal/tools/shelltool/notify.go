@@ -79,7 +79,13 @@ func (j *job) ended() Ended {
 	if what == "" {
 		what = firstLine(j.command, 80)
 	}
+	var receipt map[string]any
+	if j.m.opt.SeparateOutput {
+		receipt = map[string]any{metaExitCode: j.ending().code, metaTaskID: j.taskID()}
+		j.streamMeta(receipt)
+	}
 	return Ended{
+		CallID: j.receiptID, Receipt: receipt,
 		Task:    j.task(j.m.opt.Now()),
 		Summary: fmt.Sprintf("%s (%s) %s", j.taskID(), what, j.how(j.ending())),
 		Tail:    j.out.end(j.m.opt.TailChars),

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/demo"
 	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -65,6 +66,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	// The engine process owns the session and its output file. Its lifetime
 	// is independent of this short driver invocation and of swarmd.
 	cmd := exec.Command(bin, "work", dir, j.Key, j.Mission+"/"+j.Action, strconv.Itoa(max(1, j.Attempt)))
+	cmd.Env = append(os.Environ(), "SWARM_SIM_PROMPT="+j.Prompt)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return r, err
@@ -123,6 +125,26 @@ func work(dir, key, label string, attempt int) error {
 		}
 		return driver.Write(receipt, final)
 	}
+	trace := runlog.Trace{Source: "simulator"}
+	record := func(kind, text string) { trace.Add(runlog.Event{Kind: kind, At: time.Now().UTC(), Text: text}) }
+	record("system", "Complete the assigned todo and report the outcome.")
+	record("prompt", os.Getenv("SWARM_SIM_PROMPT"))
+	trace.Add(runlog.Event{Kind: "assistant", Text: "Checking " + label + ".", At: time.Now().UTC(), Tokens: &runlog.Tokens{Input: 30, Output: 8}})
+	record("memory", `{"stack":[],"frames":[]}`)
+	if err := trace.Save(dir); err != nil {
+		return err
+	}
+	finish := func() error {
+		text := r.Text
+		if r.Error != "" {
+			text = r.Error
+		}
+		record("report", text)
+		if err := trace.Save(dir); err != nil {
+			return err
+		}
+		return driver.Write(receipt, r)
+	}
 	if os.Getenv("SWARM_SIM_MANUAL") == "1" {
 		released := false
 		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
@@ -135,7 +157,7 @@ func work(dir, key, label string, attempt int) error {
 		if !released {
 			r.Status = swarm.Failed
 			r.Error = "fixture gate timed out"
-			return driver.Write(receipt, r)
+			return finish()
 		}
 	} else {
 		time.Sleep(80 * time.Millisecond)
@@ -147,5 +169,5 @@ func work(dir, key, label string, attempt int) error {
 		r.Text = ""
 		r.Error = fmt.Sprintf("simulated failure of %s", label)
 	}
-	return driver.Write(receipt, r)
+	return finish()
 }

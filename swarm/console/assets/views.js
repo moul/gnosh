@@ -81,24 +81,56 @@ const domId=value=>String(value).replace(/[^A-Za-z0-9_-]/g,"_");
 function sessionRows(pairs) {
   if(!pairs.length) return empty("No session in this view.");
   return `<div class="table-wrap"><table class="session-table"><thead><tr><th>Session</th><th>Mission</th><th>Mem frame</th><th>Run</th><th>State</th><th>Detail</th></tr></thead><tbody>${pairs.map(({m,run})=>
-    `<tr class="kb-row"><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n/a")}</code></td><td>${routeLink(missionRoute(m,"run",run.frame,run.id),metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td><td class="link-cell">${todoLink(m.id,run.frame,icon("todo",14)+"Execution","text-link")}${run.session?sessionLinkTo(run.session,icon("session",14)+"Session","text-link"):""}</td></tr>`).join("")}</tbody></table></div>`;
+    `<tr class="kb-row"><td>${routeLink(missionRoute(m,"run",run.frame,run.id),icon("sessions",16)+`<span>${esc(run.session || run.id)}</span>`,"session-link")}</td><td>${routeLink(missionRoute(m,"mem",run.frame),esc(m.title),"muted-link")}</td><td><code>${esc(m.frames.get(run.frame)?.path || run.frame || "n/a")}</code></td><td>${routeLink(["run",run.id],metaId(run.id),"run-link")}</td><td>${stateChip(run.state)}</td><td class="link-cell">${todoLink(m.id,run.frame,icon("todo",14)+"Execution","text-link")}${run.session?sessionLinkTo(run.session,icon("session",14)+"Session","text-link"):""}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function readRoute() {
   let parts=[];
   try{parts=location.hash.replace(/^#\/?/,"").split("/").filter(Boolean).map(decodeURIComponent)}catch{}
-  return parts.length?parts:["overview"];
+  return parts.length?parts:["live"];
 }
-const primaryViews=[["overview","Home","overview"],["graph","Graph","graph"],["timeline","Timeline","clock"]];
-const moreViews=[["roadmap","Objectives"],["mission","Missions"],["fleet","Fleet"],["attempts","Attempts"],["mem","Memory"],["notes","Notes and goals","mem"],["replay","Graph replay","history"],["versions","Versions","metrics"],["history","History"],["log","Log"],["metrics","Metrics"],["doctor","Doctor"]];
-function renderNav(section) {
+const navGroups=[
+  ["Workspace",[["overview","Home","overview"],["live","Live","active"],["graph","Graph","graph"],["timeline","Timeline","clock"],["replay","Graph replay","play"]]],
+  ["Planning",[["roadmap","Objectives","roadmap"],["goals","Goals","goal"],["mission","Missions","mission"],["notes","Notes","book"]]],
+  ["Execution",[["attempts","Runs","sessions"],["fleet","Fleet","fleet"],["worker","Workers","worker"],["session","Sessions","session"],["mem","Memory","mem"]]],
+  ["Diagnostics",[["versions","Versions","git"],["history","History","history"],["log","Log","log"],["metrics","Metrics","metrics"],["doctor","Doctor","doctor"]]]
+];
+const desktopNav=matchMedia("(min-width:1024px)");
+const sidebar=document.getElementById("sidebar");
+const navSize=document.getElementById("nav-size");
+const navOpen=document.getElementById("nav-open");
+try{document.body.classList.toggle("nav-small",localStorage.getItem("swarm-nav-small")==="1")}catch{}
+function sizeNav(){
+  const small=document.body.classList.contains("nav-small");
+  const label=desktopNav.matches?(small?"Expand sidebar":"Collapse sidebar"):"Close navigation";
+  navSize.title=label;
+  navSize.setAttribute("aria-label",label);
+  navSize.innerHTML=icon(desktopNav.matches?"chevron":"drop",16);
+  navSize.setAttribute("aria-expanded",String(!desktopNav.matches||!small));
+}
+function drawer(open,returnFocus=false){
+  document.body.classList.toggle("drawer-open",open);
+  document.querySelector(".nav-shade").hidden=!open;
+  navOpen.setAttribute("aria-expanded",String(open));
+  for(const el of document.querySelectorAll("body>main,body>header,body>footer"))el.inert=open;
+  if(open)navSize.focus({preventScroll:true});
+  else if(returnFocus)navOpen.focus({preventScroll:true});
+}
+navSize.onclick=()=>{
+  if(!desktopNav.matches){drawer(false,true);return}
+  const small=document.body.classList.toggle("nav-small");
+  try{localStorage.setItem("swarm-nav-small",small?"1":"0")}catch{}
+  sizeNav();
+};
+navOpen.onclick=()=>drawer(true);
+document.querySelector(".nav-shade").onclick=()=>drawer(false,true);
+sidebar.addEventListener("click",e=>{if(e.target.closest("a")&&!desktopNav.matches)drawer(false,true)});
+desktopNav.addEventListener("change",()=>{drawer(false);sizeNav()});
+sizeNav();
+function renderNav(section){
   const nav=document.getElementById("nav");
-  // Preserve the open menu and keyboard focus during live refreshes.
   if(nav.dataset.section===section)return;
   nav.dataset.section=section;
-  const item=([key,label,ic])=>routeLink([key],icon(ic||key,16)+esc(label),"mast-link"+(key===section?" current":""),key===section?'aria-current="page"':"");
-  nav.innerHTML=primaryViews.map(item).join("")+`<details class="more-nav"><summary class="mast-link${primaryViews.some(([k])=>k===section)?"":" current"}">More ${icon("chevron",12)}</summary><div>${moreViews.map(item).join("")}</div></details>`;
+  const current=({run:"attempts",todo:"mission"})[section]||section;
+  document.getElementById("section-name").textContent=navGroups.flatMap(g=>g[1]).find(v=>v[0]===current)?.[1]||section;
+  nav.innerHTML=navGroups.map(([group,items])=>`<section aria-label="${group}"><h2>${group}</h2>${items.map(([key,label,ic])=>routeLink([key],icon(ic,17)+`<span>${label}</span>`,"mast-link"+(current===key?" current":""),`title="${label}" aria-label="${label}" ${current===key?'aria-current="page"':""}`)).join("")}</section>`).join("");
 }
-document.addEventListener("click",e=>{
-  const menu=document.querySelector(".more-nav[open]");
-  if(menu&&(!menu.contains(e.target)||e.target.closest("a")))menu.open=false;
-});

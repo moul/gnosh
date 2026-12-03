@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
@@ -86,6 +87,15 @@ func Lookup(label string) (Mission, Step, bool) {
 				if mi.ID+"/"+st.ID == label {
 					return mi, st, true
 				}
+			}
+		}
+	}
+	id, action, _ := strings.Cut(label, "/")
+	if _, ok := checkNumber(id); ok {
+		mi := checkMission(id)
+		for _, st := range mi.Steps {
+			if st.ID == action {
+				return mi, st, true
 			}
 		}
 	}

@@ -182,7 +182,7 @@ func run() error {
 			fmt.Fprintf(os.Stderr, "seed-demo: %d missions submitted\n", n)
 			// The director plays the people around the swarm: approvals,
 			// escalations and the missions a finding spawns.
-			go demo.Direct(ctx, *socket, *demoSpeed, func(level, mission, action, text string) {
+			go demo.Direct(ctx, *socket, *demoSpeed, *drv == "" && cfg.EngineID == "sim-v1", func(level, mission, action, text string) {
 				logs.Logf(level, "director", mission, action, "", "%s", text)
 			})
 		}

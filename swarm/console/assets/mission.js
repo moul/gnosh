@@ -6,7 +6,7 @@ function actionDetails(m,frame) {
   const changes=m.changes.filter(e=>e.id===frame.id);
   const results=entries(m.results).filter(e=>e.frame===frame.id);
   return `<div class="kicker">${icon("tree",15)}Selected frame</div><div class="frame-title"><h3>${esc(frame.title)}</h3>${stateChip(frame.state)}</div><code class="path">${esc(frame.path||frame.id)}</code>
-    ${holds.length?`<div class="hold">${icon("sessions",16)}<span>Held by</span>${holds.map(r=>routeLink(missionRoute(m,"run",frame.id,r.id),esc(r.session||r.id),"text-link")).join(", ")}</div>`:""}
+    ${holds.length?`<div class="hold">${icon("sessions",16)}<span>Held by</span>${holds.map(r=>routeLink(["run",r.id],esc(r.session||r.id),"text-link")).join(", ")}</div>`:""}
     ${frame.depends?.length?`<div class="field-label">Prerequisite actions</div><div>${frame.depends.map(k=>routeLink(missionRoute(m,"mem",k),esc(m.frames.get(k)?.title||k),"dep-link")).join(" ")}</div>`:""}
     ${changes.map(e=>`<div class="trace-note"><strong>${e.kind==="plan.add"?"Why this action was added":"Why this action was dropped"}</strong><p>${esc(e.reason)}</p>${causeLink(m,e)}</div>`).join("")}
     ${observations.map(e=>routeLink(missionRoute(m,"obs",frame.id,e.id),icon("eye",15)+`<span>${esc(e.title)}</span>`,"detail-link")).join("")}
@@ -44,7 +44,7 @@ function runView(m,chosenFrame,evidence){
   const run=m.runs.get(evidence)||runs.find(r=>r.frame===chosenFrame?.id)||runs.find(r=>r.state==="active")||runs[0];
   if(!run)return `<section class="panel">${panelHead("sessions","Run")}${empty("No run attached to this mission.")}</section>`;
   const events=m.events.filter(e=>e.run===run.id || (e.id===run.id && e.kind.startsWith("run."))).slice().reverse();
-  return `<section class="panel">${panelHead("sessions","Run",stateChip(run.state))}<div class="run-bar"><div><span class="field-label">Session</span><strong>${esc(run.session||"Not published")}</strong></div><div><span class="field-label">Run ID</span>${metaId(run.id)}</div><div><span class="field-label">Mem frame</span>${routeLink(missionRoute(m,"mem",run.frame),esc(m.frames.get(run.frame)?.path || run.frame),"mono-link")}</div></div>${runs.length>1?`<div class="run-choices">${runs.map(r=>routeLink(missionRoute(m,"run",r.frame,r.id),esc(r.id),"dep-link")).join("")}</div>`:""}
+  return `<section class="panel">${panelHead("sessions","Run",stateChip(run.state))}<div class="run-bar"><div><span class="field-label">Session</span><strong>${esc(run.session||"Not published")}</strong></div><div><span class="field-label">Run ID</span>${routeLink(["run",run.id],metaId(run.id),"text-link")}</div><div><span class="field-label">Mem frame</span>${routeLink(missionRoute(m,"mem",run.frame),esc(m.frames.get(run.frame)?.path || run.frame),"mono-link")}</div></div>${runs.length>1?`<div class="run-choices">${runs.map(r=>routeLink(["run",r.id],esc(r.id),"dep-link")).join("")}</div>`:""}
     <div class="prompt-box"><div class="kicker">${icon("prompt",15)}Generated prompt</div><p data-prompt>${esc(run.prompt||"The source does not publish the prompt of this run.")}</p></div></section>
     <section class="panel">${panelHead("pulse",model.source==="daemon"?"Run lifecycle":"Run journal",`<span class="muted">${count(events.length,"event")}</span>`)}<ol class="timeline">${events.map(e=>`<li><time>${e.revision ? "rev. "+e.revision : stamp(e.at)}</time><span class="timeline-dot"></span><div><strong>${esc(eventText(m,e))}</strong><small>${esc(e.kind)} · ${esc(e.id)}</small></div></li>`).join("")}</ol></section>`;
 }

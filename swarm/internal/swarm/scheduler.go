@@ -3,12 +3,14 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 )
 
 type Scheduler struct {
@@ -123,6 +125,9 @@ func (s *Scheduler) step(ctx context.Context) error {
 			if _, err := s.Store.change(item.mission, item.action.ID, func(next *Action, m Mission) (bool, error) {
 				if next.RunKey != item.action.RunKey || (next.Status != Starting && next.Status != Running) {
 					return false, nil
+				}
+				if err := runlog.SealTimeout(filepath.Join(s.Store.Control(m.ID), next.RunKey)); err != nil {
+					return false, err
 				}
 				endAttempt(next, m, now, OutcomeTimedOut, fmt.Sprintf("attempt %d timed out after %gs", next.Attempt, p.TimeoutSeconds), nil, nil)
 				return true, nil
@@ -255,6 +260,11 @@ func (s *Scheduler) reconcile(ctx context.Context, item scheduled) error {
 			outcome := OutcomeFailed
 			if report.Outcome == OutcomeCancelled || report.Outcome == OutcomeTimedOut {
 				outcome = report.Outcome
+			}
+			if outcome == OutcomeTimedOut {
+				if err := runlog.SealTimeout(filepath.Join(job.Control, next.RunKey)); err != nil {
+					return false, err
+				}
 			}
 			endAttempt(next, m, s.Store.now().UTC(), outcome, report.Error, report.ExitCode, report.Output)
 		default:

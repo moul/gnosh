@@ -2,14 +2,16 @@
 
 package shelltool
 
+import "os"
+
 // readOutput reads the command's output from the pipe and hands each piece
 // to take, until the pipe ends or is closed.
-func (j *job) readOutput(buf []byte) {
+func (j *job) readOutput(pipe *os.File, buf []byte) {
 	for {
-		n, err := j.pipe.Read(buf)
+		n, err := pipe.Read(buf)
 		if n > 0 {
 			j.intake.Lock()
-			j.take(buf[:n])
+			j.take(pipe, buf[:n])
 			j.intake.Unlock()
 		}
 		if err != nil {

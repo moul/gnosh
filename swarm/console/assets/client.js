@@ -21,6 +21,9 @@ function render(){
   const parts=readRoute(), section=parts[0];
   const main=document.getElementById("main"), focused=document.activeElement;
   const sameRoute=main.dataset.route===location.hash;
+  const sameSection=main.dataset.section===section;
+  const before=section==="live"&&sameSection?livePositions(main):null;
+  document.body.classList.toggle("run-full",section==="run");
   main.dataset.route=location.hash;
   main.dataset.section=section;
   const href=focused?.getAttribute("href"),focusKey=focused?.dataset.layout||focused?.dataset.filter;
@@ -31,10 +34,14 @@ function render(){
   const openQueues=[...main.querySelectorAll("details[data-queue][open]")].map(el=>el.dataset.queue);
   const scrolls=[...main.querySelectorAll("[data-keep-scroll][id]")].map(el=>[el.id,el.scrollTop,el.scrollLeft]);
   if(!model.stream)main.innerHTML=hero("Swarm Console","")+empty(failures?"Waiting for the daemon. The console reconnects automatically.":"Loading the feed…");
-  else {
+  else if(section==="replay"&&main.querySelector(".replay-deck")?.dataset.graphRev===String(projectGraph?.events.at(-1)?.rev)&&!insight.error.replay){
+    syncReplay();
+  }else {
     if(!lastMission)lastMission=entries(model.missions).find(m=>missionState(m)==="active")?.id||entries(model.missions)[0]?.id;
     main.innerHTML=section==="mission"?missionView(parts):section==="fleet"?fleetView():insightSections.includes(section)?insightView(parts):section==="roadmap"?roadmapView(parts):hero("Page unavailable","")+routeLink(["overview"],"Return home","secondary");
   }
+  if(section==="run")main.insertAdjacentHTML("afterbegin",runExitLink());
+  if(section==="replay")syncReplay(true);
   if(matchMedia("(max-width:680px)").matches){
     for(const table of main.querySelectorAll(".table-wrap table")){
       const headers=Array.from(table.tHead?.rows[0]?.cells||[],cell=>cell.textContent.trim());
@@ -44,8 +51,9 @@ function render(){
     }
   }
   renderNav(section);statusDisplay();
-  if(sameRoute)for(const [id,top,left] of scrolls){const el=document.getElementById(id);if(el){el.scrollTop=top;el.scrollLeft=left}}
+  if(sameRoute||sameSection&&section==="replay")for(const [id,top,left] of scrolls){const el=document.getElementById(id);if(el){el.scrollTop=top;el.scrollLeft=left}}
   if(sameRoute)for(const el of main.querySelectorAll("details[data-queue]"))el.open=openQueues.includes(el.dataset.queue);
+  if(before)moveLiveCards(main,before);
   if(section==="graph")bindExplorer();
   const box=document.getElementById("log-box");
   if(box&&insight.log.follow&&!(section==="log"&&parts[1]==="line"))box.scrollTop=box.scrollHeight;
@@ -95,19 +103,20 @@ document.addEventListener("click",event=>{
   if(el)copyFrom(b,el.textContent,el);
 });
 // ---------------------------------------------------------------- keyboard
-const goKeys={o:"overview",i:"timeline",r:"roadmap",m:"mission",f:"fleet",e:"mem",g:"graph",h:"history",l:"log",x:"metrics",d:"doctor"};
-const keyHelp=[["g then o","Home"],["g then i","Timeline"],["＋ / −","Zoom the graph"],["0","Fit the graph"],["Esc","Up one graph level"],["g then r","Roadmap"],["g then m","Missions"],["g then f","Fleet"],["g then e","Mem"],["g then g","Graph"],["g then h","History"],["g then l","Log"],["g then x","Metrics"],["g then d","Doctor"],["/","Focus the search box of the page"],["j / k","Next / previous row"],["Enter","Open the chosen row"],["t","Toggle the dark or light theme"],["?","Show or hide this help"],["Esc","Close the help, leave a field"]];
+const goKeys={v:"live",o:"overview",i:"timeline",r:"roadmap",m:"mission",f:"fleet",e:"mem",g:"graph",h:"history",l:"log",x:"metrics",d:"doctor"};
+const keyHelp=[["g then v","Live"],["g then o","Home"],["g then i","Timeline"],["＋ / −","Zoom the graph"],["0","Fit the graph"],["Esc","Up one graph level"],["g then r","Roadmap"],["g then m","Missions"],["g then f","Fleet"],["g then e","Mem"],["g then g","Graph"],["g then h","History"],["g then l","Log"],["g then x","Metrics"],["g then d","Doctor"],["/","Focus the search box of the page"],["j / k","Next / previous run or row"],["Enter","Open the chosen row"],["t","Toggle the dark or light theme"],["?","Show or hide this help"],["Esc","Close the help, leave a field"]];
 let goPending=0,kbIndex=-1;
 function sectionHash(key){
   if(key==="mission")return hash("mission",lastMission);
   return hash(key);
 }
+let helpTrigger;
 function toggleHelp(force){
   const o=document.getElementById("help-overlay");
   if(!o)return;
   const show=force??o.hidden;
-  if(show){o.innerHTML=`<div class="help-card" role="document"><div class="panel-head"><h2 id="help-title">${icon("keyboard")}Keyboard shortcuts</h2><button type="button" class="secondary small" data-help-close>Close</button></div><dl class="keys">${keyHelp.map(([k,d])=>`<dt>${k.split(" ").map(p=>p==="then"||p==="/"&&k!=="/"?`<span>${p}</span>`:`<kbd>${esc(p)}</kbd>`).join(" ")}</dt><dd>${esc(d)}</dd>`).join("")}</dl></div>`;o.hidden=false;o.querySelector("[data-help-close]").focus()}
-  else {o.hidden=true;document.getElementById("help-toggle").focus()}
+  if(show){helpTrigger=document.activeElement;o.innerHTML=`<div class="help-card" role="document"><div class="panel-head"><h2 id="help-title">${icon("keyboard")}Keyboard shortcuts</h2><button type="button" class="secondary small" data-help-close>Close</button></div><dl class="keys">${(readRoute()[0]==="replay"?replayKeys:keyHelp).map(([k,d])=>`<dt>${k.split(" ").map(p=>p==="then"||p==="/"&&k!=="/"?`<span>${p}</span>`:`<kbd>${esc(p)}</kbd>`).join(" ")}</dt><dd>${esc(d)}</dd>`).join("")}</dl></div>`;o.hidden=false;o.querySelector("[data-help-close]").focus({preventScroll:true})}
+  else {o.hidden=true;if(helpTrigger?.isConnected)helpTrigger.focus({preventScroll:true})}
 }
 document.getElementById("help-overlay")?.addEventListener("click",e=>{if(e.target.id==="help-overlay"||e.target.closest("[data-help-close]"))toggleHelp(false)});
 document.getElementById("help-toggle")?.addEventListener("click",()=>toggleHelp());
@@ -127,13 +136,24 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"){
     const o=document.getElementById("help-overlay");
     if(o&&!o.hidden){toggleHelp(false);e.preventDefault()}
+    else if(document.body.classList.contains("drawer-open"))drawer(false,true);
+    else if(readRoute()[0]==="run"){e.preventDefault();exitRun()}
     else if(typing)e.target.blur();
-    else if(document.querySelector(".more-nav[open]"))document.querySelector(".more-nav").open=false;
     else if(readRoute()[0]==="graph"&&readRoute().length>1)location.hash=graphScene().up;
     else if(kbIndex>=0){kbIndex=-1;document.querySelectorAll(".kb-focus").forEach(el=>el.classList.remove("kb-focus"))}
     return;
   }
-  if(typing||!document.getElementById("help-overlay").hidden)return;
+  if(!document.getElementById("help-overlay").hidden){
+    if(e.key==="?"){e.preventDefault();toggleHelp(false)}
+    return;
+  }
+  if(document.body.classList.contains("drawer-open"))return;
+  if(readRoute()[0]==="replay"&&(!typing||e.target.id==="tl-scrub")&&!goPending){
+    const command={ArrowLeft:"back",k:"back",ArrowRight:"next",j:"next"," ":"play",Home:"start",End:"end","+":"faster","=":"faster","-":"slower",f:"fit","?":"help"}[e.key];
+    if(command){e.preventDefault();replayCommand(command);return}
+    if(e.key==="Enter"&&e.target.closest("[data-tl-node]")){e.preventDefault();e.target.dispatchEvent(new MouseEvent("click",{bubbles:true}));return}
+  }
+  if(typing)return;
   if(readRoute()[0]==="graph"&&["0","=","+","-"].includes(e.key)){
     e.preventDefault();graphControl(e.key==="0"?"fit":e.key==="-"?"out":"in");return;
   }
@@ -145,7 +165,9 @@ document.addEventListener("keydown",e=>{
   if(e.key==="/"){const s=document.querySelector("#main [data-search]")||document.querySelector("#main input[type=search],#main input:not([type=range])");if(s){e.preventDefault();s.focus();s.select?.()}return}
   if(e.key==="?"){e.preventDefault();toggleHelp();return}
   if(e.key==="t"){toggleTheme();return}
-  if(e.key==="j"||e.key==="k"){e.preventDefault();markRow(kbIndex<0?0:kbIndex+(e.key==="j"?1:-1));return}
+  if(e.key==="j"||e.key==="k"){e.preventDefault();
+    if(readRoute()[0]==="run"){document.querySelector(`[data-run-nav="timeline-${e.key==="j"?"next":"prev"}"]`)?.click();return}
+    markRow(kbIndex<0?0:kbIndex+(e.key==="j"?1:-1));return}
   if(e.key==="Enter"&&kbIndex>=0&&e.target===document.body){
     const row=kbRows()[kbIndex];
     if(!row)return;
@@ -168,7 +190,47 @@ document.addEventListener("click",event=>{
 document.addEventListener("change",event=>{
   if(event.target.id==="mission-select")location.hash=hash("mission",event.target.value);
 });
-window.addEventListener("hashchange",()=>{kbIndex=-1;render();window.scrollTo(0,0);refreshInsight()});
+// Keep a Live drill-down (including its tabs and adjacent runs) one Back away.
+function runExitLink(){
+  const target=history.state?.runOrigin||{hash:hash("live"),label:"Live"};
+  return `<a class="run-exit" data-exit-run href="${esc(target.hash||hash("live"))}">← ${esc(target.label)} <kbd>Esc</kbd></a>`;
+}
+function exitRun(){
+  if(history.state?.runOrigin){history.back();return}
+  location.replace(hash("live"));
+}
+function routeChanged(){
+  const previous=document.getElementById("main").dataset.section,section=readRoute()[0];
+  if(section!=="replay")tlStop();
+  kbIndex=-1;
+  render();
+  if(previous==="run"&&section!=="run"&&history.state?.runReturn){
+    const {y,scrolls,href,linkClass}=history.state.runReturn;
+    for(const [id,top,left] of scrolls)document.getElementById(id)?.scrollTo(left,top);
+    window.scrollTo(0,y);
+    [...document.querySelectorAll("main a[href]")].find(a=>a.getAttribute("href")===href&&a.getAttribute("class")===linkClass)?.focus({preventScroll:true});
+  }else if(previous!=="replay"||section!=="replay")window.scrollTo(0,0);
+  refreshInsight();
+}
+document.addEventListener("click",e=>{
+  if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.shiftKey||e.altKey||e.metaKey)return;
+  const a=e.target.closest("a"),href=a?.getAttribute("href");
+  if(!a)return;
+  if(a.hasAttribute("data-exit-run")){e.preventDefault();exitRun();return}
+  if(!href?.startsWith("#/run/"))return;
+  const section=readRoute()[0];
+  if(section==="run"&&!history.state?.runOrigin)return;
+  e.preventDefault();
+  if(section==="run")history.replaceState(history.state,"",href);
+  else{
+    const origin={hash:location.hash,label:section==="live"?"Live":document.getElementById("section-name").textContent};
+    const scrolls=[...document.querySelectorAll("main [data-keep-scroll][id]")].map(el=>[el.id,el.scrollTop,el.scrollLeft]);
+    history.replaceState({...history.state,runReturn:{y:window.scrollY,scrolls,href,linkClass:a.getAttribute("class")}},"");
+    history.pushState({runOrigin:origin},"",href);
+  }
+  routeChanged();
+});
+window.addEventListener("hashchange",routeChanged);
 let nextProjectList=0;
 async function poll(){
   try{

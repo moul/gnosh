@@ -59,6 +59,9 @@ type Task struct {
 // Ended is the news that a background command has ended, as Options.OnEnd
 // gets it.
 type Ended struct {
+	// Receipt is populated when this command was traced for a swarm run.
+	Receipt map[string]any
+	CallID  string
 	// Task is the command as it ended.
 	Task
 	// Summary is one line that says which command ended, by its id and
@@ -273,6 +276,7 @@ func (t outputTool) Run(ctx context.Context, call core.ToolCall, env *core.ToolE
 			meta[metaSignal] = signalName(e.sig)
 		}
 	}
+	j.streamMeta(meta)
 	m.where(meta, j.host, j.dir)
 	text := m.stamp(j.host, j.dir) + "\n" + compose("", body, []string{j.status(e, m.opt.Now())}, true)
 	return core.ToolResult{Content: []core.Block{core.Text(text)}, Meta: meta}, nil
@@ -348,6 +352,7 @@ func (t stopTool) Run(ctx context.Context, call core.ToolCall, env *core.ToolEnv
 		metaReason:      e.reason.String(),
 		metaOutputFile:  j.out.path,
 	}
+	j.streamMeta(meta)
 	if e.sig != 0 {
 		meta[metaSignal] = signalName(e.sig)
 	}

@@ -427,7 +427,7 @@ func (m *Manager) stopLeft(closing bool) {
 		sweeps.Go(func() {
 			m.sweep(j.pid, procs)
 			if closing {
-				j.pipe.Close()
+				j.closePipes()
 				waitFor(j.pumped, m.opt.PipeGrace+time.Second)
 			}
 		})

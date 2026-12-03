@@ -104,6 +104,14 @@ func controlRoutes(mux *http.ServeMux, base string, client *http.Client, get get
 	if access.header == "" {
 		return
 	}
+	post("/runs/{key}/retry", func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		if !swarm.ValidProject(key) {
+			http.Error(w, "invalid run", 400)
+			return
+		}
+		forwardControl(w, r, client, "/v1/runs/"+url.PathEscape(key)+"/retry", nil)
+	})
 	for _, decision := range []string{"gate/approve", "gate/reject", "human/done"} {
 		post("/"+decision+"/{mission}/{action...}", func(w http.ResponseWriter, r *http.Request) {
 			mission, action := r.PathValue("mission"), r.PathValue("action")

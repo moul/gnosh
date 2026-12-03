@@ -119,6 +119,7 @@ func (m *Manager) start(a bashArgs, env *core.ToolEnv, callID string) (*job, err
 		return nil, err
 	}
 	j := newJob(m, a, cwd)
+	j.receiptID = callID
 	j.roots = env.Roots
 	if cwd != env.Cwd {
 		j.gone = env.Cwd
@@ -202,6 +203,7 @@ func (m *Manager) finishedResult(j *job, a bashArgs, env *core.ToolEnv, person b
 		metaOutputBytes: total,
 		metaTruncated:   cut,
 	}
+	j.streamMeta(meta)
 	m.where(meta, j.host, dir)
 	if own {
 		meta[metaExitCode] = e.code
@@ -404,6 +406,7 @@ func (m *Manager) startedResult(j *job, a bashArgs) core.ToolResult {
 		metaTaskID:     id,
 		metaOutputFile: j.out.path,
 	}
+	j.streamMeta(meta)
 	m.where(meta, j.host, j.dir)
 	return core.ToolResult{
 		Content: []core.Block{core.Text(m.stamp(j.host, j.dir) + "\n" + text)},
@@ -449,6 +452,7 @@ func (m *Manager) movedResult(j *job, a bashArgs, timedOut bool) core.ToolResult
 		metaOutputBytes: total,
 		metaTruncated:   cut,
 	}
+	j.streamMeta(meta)
 	m.where(meta, j.host, j.dir)
 	headline := fmt.Sprintf("moved to the background as %s at the person's request, where it is still running; what it has printed so far is below", id)
 	if timedOut {

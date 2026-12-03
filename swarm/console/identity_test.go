@@ -119,6 +119,7 @@ func TestWriteRoles(t *testing.T) {
 					{"/autopilot/control", `{"action":"step"}`, "/autopilot/step", "", tc.step},
 					{"/gate/approve/work/nested/review", message, "/gate/approve/work/nested/review", message, tc.decision},
 					{"/gate/reject/work/nested/review", message, "/gate/reject/work/nested/review", message, tc.decision},
+					{"/runs/run-key/retry", "{}", "/runs/run-key/retry", "", tc.decision},
 					{"/human/done/work/manual", message, "/human/done/work/manual", message, tc.decision},
 				} {
 					path, body = "", ""

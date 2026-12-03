@@ -8,9 +8,10 @@
 //               a vertical list of the events, each linked to its step
 //   #/versions/<build>   attempts compared across builds, engines and
 //               models; a build filters the attempts and journal entries
-insightSections.push("notes","replay","versions");
-Object.assign(sectionTitle,{notes:"Notes and goals",replay:"Graph replay",versions:"Versions"});
-sectionViews.notes=p=>notesView(p);
+insightSections.push("goals","notes","replay","versions");
+Object.assign(sectionTitle,{goals:"Goals",notes:"Notes and goals",replay:"Graph replay",versions:"Versions"});
+sectionViews.notes=()=>notesView();
+sectionViews.goals=()=>notesView(true);
 sectionViews.replay=p=>projectReplayView(p);
 sectionViews.versions=p=>versionsView(p);
 let projectGraph;
@@ -21,7 +22,7 @@ async function loadGraph(parts){
   await readProjectGraph();
   insight.data[parts[0]]=projectGraph.rev;
 }
-sectionLoaders.notes=loadGraph;
+sectionLoaders.goals=sectionLoaders.notes=loadGraph;
 sectionLoaders.replay=loadGraph;
 sectionLoaders.versions=async parts=>{
   const build=parts[1]||"";
@@ -50,7 +51,7 @@ async function projectSwitcher(){
   const options=list.map(p=>`<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("");
   if(sel.innerHTML!==options)sel.innerHTML=options;
   sel.value=decodeURIComponent(PROJECT);
-  sel.hidden=false;
+  sel.disabled=false;
   sel.onchange=()=>{location.href="/p/"+encodeURIComponent(sel.value)+"/"+hash(readRoute()[0])};
 }
 
@@ -72,8 +73,8 @@ function scoreChart(scores){
   const by=vers.map(v=>{const pts=scores.filter(s=>s.version===v),mean=pts.reduce((a,s)=>a+s.value,0)/pts.length;return `<tr><td><span class="ver-dot" style="background:${color(v)}"></span><a href="${esc(hash("versions",v))}"><code>${esc(v)}</code></a></td><td>${pts.length}</td><td>${mean.toFixed(3)}</td><td>${pts[pts.length-1].value}</td></tr>`}).join("");
   return `<div class="score-plot"><svg class="score-chart" style="min-width:${slot*vers.length}px" viewBox="-8 -8 ${W+16} ${H+16}" role="img" aria-label="Goal scores by version"><line class="axis" x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}"/><text class="s" x="${P}" y="${P-10}">${esc(String(y1))}</text>${labels}<path class="score-line" d="${line}"/>${dots}</svg></div><table class="data"><thead><tr><th>Version</th><th>Scores</th><th>Mean</th><th>Latest</th></tr></thead><tbody>${by}</tbody></table>`;
 }
-function notesView(){
-  const g=projectGraph,head=hero("Notes and goals","Notes are steps no driver runs: manual work, facts done outside, post-its. Goals derive their state from what they depend on; a goal's score is charted per version.",`<a class="text-link" href="${esc(hash("replay"))}">Replay the graph</a>`)+"<!--error-->";
+function notesView(goalsOnly=false){
+  const g=projectGraph,head=goalsOnly?hero("Goals","")+"<!--error-->":hero("Notes and goals","Notes are steps no driver runs: manual work, facts done outside, post-its. Goals derive their state from what they depend on; a goal's score is charted per version.",`<a class="text-link" href="${esc(hash("replay"))}">Replay the graph</a>`)+"<!--error-->";
   if(!g)return head+loading("the project graph");
   const deps={};for(const e of g.edges)if(!e.removed_rev)(deps[e.from]||=[]).push(e.to);
   const byId=Object.fromEntries(g.nodes.map(n=>[n.id,n]));
@@ -81,68 +82,212 @@ function notesView(){
   const link=id=>`<a href="${esc(hash("replay",String(g.events.findIndex(e=>e.node===id)+1)))}">${esc(byId[id]?.title||id)}</a>`;
   const postits=notes.length?notes.map(n=>`<article class="postit ${esc(n.state)} kb-row" id="note-${esc(n.id)}"><header>${nodeChip(n.state)}<code>${esc(n.id)}</code></header><h3>${esc(n.title)}</h3>${n.body?`<p class="postit-body">${esc(n.body)}</p>`:""}<footer>${n.author?`<span>by ${esc(n.author)}</span>`:""}${n.done_at?`<span>done <time title="${esc(n.done_at)}">${esc(stamp(n.done_at))}</time></span>`:`<span>added <time title="${esc(n.added_at)}">${esc(stamp(n.added_at))}</time></span>`}${(deps[n.id]||[]).length?`<span>after ${deps[n.id].map(link).join(", ")}</span>`:""}${(n.links||[]).map(l=>/^https?:\/\//.test(l)?`<a href="${esc(l)}" rel="noreferrer">${esc(l)}</a>`:`<code>${esc(l)}</code>`).join(" ")}</footer></article>`).join(""):empty("No note yet. Add one with swarmctl note.");
   const goalRows=goals.length?goals.map(n=>`<section class="panel goal-panel kb-row" id="goal-${esc(n.id)}"><div class="panel-head"><h2>${icon("flag",16)}${esc(n.title)}</h2>${nodeChip(n.state)}</div>${n.body?`<p>${esc(n.body)}</p>`:""}<p class="muted">Depends on ${(deps[n.id]||[]).map(d=>`${link(d)} ${nodeChip(byId[d]?.state)}`).join(", ")||"nothing yet"}</p>${n.scores?.length?scoreChart(n.scores):""}</section>`).join(""):empty("No goal yet. Add one with swarmctl goal.");
+  if(goalsOnly)return head+goalRows;
   return head+`<section class="panel"><div class="panel-head"><h2>${icon("mem",16)}Notes</h2><span class="muted">${notes.filter(n=>n.state==="done").length} of ${notes.length} done</span></div><div class="postits">${postits}</div></section><h2 class="section-title">Goals</h2>${goalRows}`;
 }
 
 // ---------------------------------------------------------------- timeline
-const tl={idx:null,playing:false,speed:2,timer:0};
+const replayKeys=[["← / k","Previous step"],["→ / j","Next step"],["Space","Play or pause"],["Home / End","First or last step"],["+ / −","Change speed"],["f","Fit graph"],["?","Keyboard shortcuts"]];
+const tl={idx:0,playing:false,speed:1,timer:0,fit:true};
 function tlLayout(g){
-  const deps={};for(const e of g.edges)if(!e.removed_rev)(deps[e.from]||=[]).push(e.to);
-  const col={},seen={};
-  const depth=id=>{if(col[id]!==undefined)return col[id];if(seen[id])return 0;seen[id]=true;const d=(deps[id]||[]).map(depth);return col[id]=d.length?1+Math.max(...d):0};
-  g.nodes.forEach(n=>depth(n.id));
-  const rows={},pos={};
-  for(const n of g.nodes.slice().sort((a,b)=>a.added_rev-b.added_rev)){const c=col[n.id];rows[c]=(rows[c]||0)+1;pos[n.id]={x:24+c*230,y:24+(rows[c]-1)*84}}
-  return pos;
+  const deps=new Map(g.nodes.map(n=>[n.id,[]]));
+  for(const e of g.edges)if(!e.removed_rev)deps.get(e.from)?.push(e.to);
+  const columns=new Map(),rows=new Map();
+  function depth(id){
+    if(columns.has(id))return columns.get(id);
+    columns.set(id,0);
+    const parents=deps.get(id)||[];
+    const col=parents.length?1+Math.max(...parents.map(depth)):0;
+    columns.set(id,col);
+    return col;
+  }
+  // Independent missions share a grid below the dependency chains.
+  const linked=new Set(g.edges.flatMap(e=>[e.from,e.to]));
+  const placed=new Map();
+  for(const n of g.nodes.filter(n=>linked.has(n.id))){
+    const col=depth(n.id),row=rows.get(col)||0;
+    rows.set(col,row+1);
+    placed.set(n.id,{x:20+col*222,y:20+row*71});
+  }
+  const firstFreeRow=Math.max(0,...rows.values());
+  const separate=g.nodes.filter(n=>!linked.has(n.id));
+  const across=Math.min(5,Math.ceil(Math.sqrt(separate.length)));
+  separate.forEach((n,i)=>placed.set(n.id,{x:20+i%across*222,y:20+(firstFreeRow+Math.floor(i/across))*71}));
+  return placed;
 }
-function tlStateAt(n,rev){let s="todo";for(const c of n.states||[])if(c.rev<=rev)s=c.state;return s}
-function projectReplayView(parts){
-  const g=projectGraph,head=hero("Graph replay","The project graph replayed as it grew: every node, edge, state change and score is a journal event. Done work sits on the left, targets on the right.")+"<!--error-->";
+function replayLabel(e,nodes){
+  const title=e.title||nodes.get(e.node)?.title||e.node;
+  switch(e.kind){
+    case "node.added":return "added "+title;
+    case "node.updated":return "edited "+title;
+    case "node.state":return title+" is "+e.state;
+    case "edge.added":return title+" depends on "+(nodes.get(e.target)?.title||e.target);
+    case "edge.removed":return title+" no longer depends on "+(nodes.get(e.target)?.title||e.target);
+    case "goal.score":return title+" scored "+e.value+(e.version?" · "+e.version:"");
+    default:return e.kind;
+  }
+}
+function replayGraph(g){
+  const pos=tlLayout(g),points=[...pos.values()];
+  const w=Math.max(0,...points.map(p=>p.x))+212,h=Math.max(0,...points.map(p=>p.y))+74;
+  const edges=g.edges.map((e,i)=>{
+    const a=pos.get(e.to),b=pos.get(e.from);
+    if(!a||!b)return "";
+    const x=a.x+190,y=a.y+26,z=b.x,t=b.y+26,m=(x+z)/2;
+    return `<path class="wire" data-edge="${i}" d="M${x} ${y}C${m} ${y} ${m} ${t} ${z} ${t}" marker-end="url(#tl-arrow)"/>`;
+  }).join("");
+  const nodes=g.nodes.map((n,i)=>{
+    const {x,y}=pos.get(n.id);
+    return `<g transform="translate(${x} ${y})"><g class="replay-node" role="button" tabindex="0" data-tl-node="${i}"><title></title><rect class="node-box" width="190" height="52" rx="8"/><circle class="node-dot" cx="13" cy="15" r="3"/><text class="node-meta" x="23" y="18"></text><text class="node-title" x="11" y="38"></text></g></g>`;
+  }).join("");
+  return `<div id="tl-canvas" class="tl-canvas" data-keep-scroll><svg class="tl-graph" style="--graph-width:${w}px;--graph-height:${h}px" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-label="Project graph"><defs><marker id="tl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z"/></marker></defs>${edges}${nodes}</svg></div>`;
+}
+function projectReplayView(){
+  const g=projectGraph,events=g?.events||[];
+  const head=`<div class="page-title"><div><div class="overline">${icon("history",13)}Project history</div><h1>Graph replay</h1></div><button class="soft-btn" data-tl="help">Shortcuts <kbd>?</kbd></button></div><!--error-->`;
   if(!g)return head+loading("the project graph");
-  const E=g.events,n=E.length;
-  if(!n)return head+empty("The graph is empty: add a note, a goal or a mission.");
-  if(parts[1]!==undefined&&!tl.playing)tl.idx=Math.max(0,Math.min(n,Number(parts[1])||0));
-  if(tl.idx===null||tl.idx>n)tl.idx=n;
-  const idx=tl.idx,rev=idx?E[idx-1].rev:0,prev=idx>1?E[idx-2].rev:0;
-  const pos=tlLayout(g),NW=196,NH=58;
-  const vis=g.nodes.filter(x=>x.added_rev<=rev);
-  const edges=g.edges.filter(e=>e.added_rev<=rev&&(!e.removed_rev||e.removed_rev>rev)&&pos[e.from]&&pos[e.to]).map(e=>{const a=pos[e.to],b=pos[e.from],x1=a.x+NW,y1=a.y+NH/2,x2=b.x,y2=b.y+NH/2,mx=(x1+x2)/2;return `<path class="edge${e.added_rev>prev?" tl-new":""}" d="M${x1} ${y1}C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}" marker-end="url(#tl-arrow)"/>`}).join("");
-  const nodes=vis.map(x=>{const p=pos[x.id],s=tlStateAt(x,rev),fresh=x.added_rev>prev,score=(x.scores||[]).filter(c=>c.rev<=rev).pop();
-    const shape=x.kind==="note"?`<path class="tl-shape" d="M${p.x} ${p.y}h${NW-14}l14 14v${NH-14}h-${NW}z"/>`:`<rect class="tl-shape" x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="${x.kind==="goal"?18:6}"/>`;
-    return `<g class="tl-node ${esc(x.kind)} ${esc(s)}${fresh?" tl-new":""}"><title>${esc(`${x.kind} ${x.title}: ${s}`)}</title>${shape}<text x="${p.x+10}" y="${p.y+22}" class="t">${esc(String(x.title).slice(0,26))}</text><text x="${p.x+10}" y="${p.y+42}" class="s">${esc(x.kind)} · ${esc(s)}${score?` · ${esc(String(score.value))}`:""}</text></g>`}).join("");
-  const all=Object.values(pos),w=Math.max(...all.map(p=>p.x))+NW+24,h=Math.max(...all.map(p=>p.y))+NH+24;
-  const at=idx?E[idx-1]:null;
-  const controls=`<div class="tl-controls"><button type="button" class="secondary small" data-tl="start" aria-label="To the start">⏮</button><button type="button" class="secondary small" data-tl="back" aria-label="Previous event">◀</button><button type="button" class="small" data-tl="play">${tl.playing?"Pause":"Play"}</button><button type="button" class="secondary small" data-tl="next" aria-label="Next event">▶</button><button type="button" class="secondary small" data-tl="end" aria-label="To the end">⏭</button><label>Speed <select id="tl-speed">${[0.5,1,2,4,8,16].map(s=>`<option value="${s}"${s===tl.speed?" selected":""}>${s}×</option>`).join("")}</select></label><input id="tl-scrub" type="range" min="0" max="${n}" value="${idx}" aria-label="Event index"><span class="muted">event ${idx} of ${n}${at?` · rev ${at.rev} · <time title="${esc(at.at)}">${esc(stamp(at.at))}</time>`:""}</span></div>`;
-  const label=e=>{const t=e.title||g.nodes.find(x=>x.id===e.node)?.title||e.node;switch(e.kind){
-    case "node.added":return `added ${esc(t)}`;case "node.updated":return `edited ${esc(t)}`;case "node.state":return `${esc(t)} is ${esc(e.state)}`;
-    case "edge.added":return `${esc(t)} depends on ${esc(g.nodes.find(x=>x.id===e.target)?.title||e.target)}`;case "edge.removed":return `${esc(t)} no longer depends on ${esc(e.target)}`;
-    case "goal.score":return `${esc(t)} scored ${esc(String(e.value))} (${esc(e.version||"")})`;default:return esc(e.kind)}};
-  const list=E.map((e,i)=>`<li class="${i<idx?"past":""}${i===idx-1?" current":""}"><a href="${esc(hash("replay",String(i+1)))}" data-tl-idx="${i+1}"><time title="${esc(e.at)}">${esc(stamp(e.at))}</time><span>${label(e)}</span>${e.build?`<code class="muted">${esc(e.build)}</code>`:""}</a></li>`).join("");
-  return head+`<section class="panel">${controls}<div class="tl-canvas"><svg class="tl-graph" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="Project graph at event ${idx}"><defs><marker id="tl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>${edges}${nodes}</svg></div></section><section class="panel"><div class="panel-head"><h2>${icon("history",16)}Events</h2><span class="muted">${n} events</span></div><ol class="tl-list">${list}</ol></section>`;
+  if(!events.length)return head+empty("No graph events have been recorded.");
+  const nodes=new Map(g.nodes.map(n=>[n.id,n]));
+  const list=events.map((e,i)=>`<li><button id="tl-step-${i+1}" data-tl-idx="${i+1}"><i data-tick="${esc(e.kind)}"></i><time>${esc(stamp(e.at))}</time><span>${esc(replayLabel(e,nodes))}</span></button></li>`).join("");
+  const ticks=events.map((e,i)=>`<i title="${esc(e.kind)} · Step ${i+1}" data-tick="${esc(e.kind)}" style="left:${100*(i+1)/events.length}%"></i>`).join("");
+  return head+`<section class="work-card replay-deck" data-graph-rev="${events.at(-1).rev}"><div class="replay-bar">
+    <button class="soft-btn" data-tl="back" aria-label="Previous step">←</button><button class="soft-btn" data-tl="play"></button><button class="soft-btn" data-tl="next" aria-label="Next step">→</button>
+    <button class="soft-btn" data-tl="speed" title="Change playback speed"></button><output id="tl-position"></output>
+    <span class="replay-hint">← → Step · Space Play</span><button class="soft-btn" data-tl="natural" title="Actual size">1:1</button><button class="soft-btn" data-tl="fit">Fit graph</button></div>
+    ${replayGraph(g)}<div class="replay-track"><div class="event-ticks" aria-hidden="true">${ticks}</div><input id="tl-scrub" type="range" min="0" max="${events.length}" aria-label="Replay step"></div></section>
+    <div class="replay-detail"><section id="tl-event" class="work-card" aria-label="Current event"></section><section class="work-card">${workHeading("list","Event journal",quantity(events.length))}<ol id="tl-journal" data-keep-scroll class="tl-list">${list}</ol></section></div>`;
+}
+function tlRole(e,node){
+  const cause=e.caused_by?.node||"";
+  if(cause==="operator")return "Operator";
+  if(cause.startsWith("attempt/"))return "Worker";
+  if(cause.startsWith("todo/")||cause.startsWith("goal/"))return "Scheduler";
+  if(e.driver||e.engine)return "Driver";
+  if(e.kind==="node.state"&&["goal","mission"].includes(node?.kind))return "Scheduler";
+  return "Role unrecorded";
+}
+function syncReplay(reveal=false){
+  const deck=document.querySelector(".replay-deck");
+  if(!deck)return;
+  const g=projectGraph,events=g.events,part=readRoute()[1];
+  tl.idx=Math.min(events.length,Math.max(0,part===undefined?events.length:Math.trunc(Number(part)||0)));
+  const e=events[tl.idx-1],rev=e?.rev||0,changed=deck.dataset.step!==String(tl.idx);
+  deck.dataset.step=tl.idx;
+  deck.dataset.fit=tl.fit;
+  deck.querySelector("[data-tl=play]").innerHTML=icon(tl.playing?"pause":"play",13)+(tl.playing?"Pause":"Play");
+  deck.querySelector("[data-tl=speed]").textContent=tl.speed+"×";
+  deck.querySelector("#tl-position").textContent=`Step ${tl.idx} / ${events.length} · Rev ${rev}`;
+  deck.querySelector("#tl-scrub").value=tl.idx;
+  if(!changed)return;
+  const nodes=new Map(g.nodes.map(n=>[n.id,n])),titles=new Map();
+  for(const event of events){
+    if(event.rev>rev)break;
+    if(event.title)titles.set(event.node,event.title);
+  }
+  for(const el of deck.querySelectorAll("[data-tl-node]")){
+    const n=g.nodes[Number(el.dataset.tlNode)],visible=n.added_rev<=rev;
+    el.classList.toggle("visible",visible);
+    el.setAttribute("aria-hidden",String(!visible));
+    el.setAttribute("tabindex",visible?"0":"-1");
+    if(!visible)continue;
+    const state=(n.states||[]).filter(s=>s.rev<=rev).at(-1)?.state||"todo";
+    el.dataset.state=state;
+    const title=titles.get(n.id)||n.title;
+    const score=n.scores?.filter(s=>s.rev<=rev).at(-1);
+    el.querySelector("title").textContent=title+" · "+state;
+    el.querySelector(".node-title").textContent=fitLabel(title,166,"600 12px Inter, sans-serif");
+    el.querySelector(".node-meta").textContent=n.kind+" · "+state+(score?" · "+score.value:"");
+    el.classList.toggle("current",e?.node===n.id);
+    if(e?.node===n.id&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
+      el.querySelector(".node-box").animate([{strokeWidth:1.5},{strokeWidth:3.5},{strokeWidth:1.5}],{duration:480});
+    }
+  }
+  for(const path of deck.querySelectorAll("[data-edge]")){
+    const edge=g.edges[Number(path.dataset.edge)];
+    path.style.opacity=edge.added_rev<=rev&&(!edge.removed_rev||edge.removed_rev>rev)?"1":"0";
+  }
+  const card=document.getElementById("tl-event");
+  if(e){
+    const why=e.why||(e.caused_by?"Triggered by "+e.caused_by.node+" at revision "+e.caused_by.event+".":"No reason recorded.");
+    card.innerHTML=`<div class="overline"><i data-tick="${esc(e.kind)}"></i>${esc(e.kind)}</div><h2>${esc(replayLabel(e,nodes))}</h2><p>${esc(why)}</p><footer><span>${esc(tlRole(e,nodes.get(e.node)))}</span><time>${esc(stamp(e.at))} UTC</time></footer>`;
+  }else card.innerHTML='<div class="overline">Revision 0</div><h2>Before the first event</h2>';
+  const list=document.getElementById("tl-journal");
+  list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  const current=list.children[tl.idx-1]?.firstElementChild;
+  current?.setAttribute("aria-current","step");
+  if(reveal&&current){
+    const rect=current.getBoundingClientRect(),box=list.getBoundingClientRect();
+    if(rect.top<box.top||rect.bottom>box.bottom){
+      // Older engines ignore the container option. Scroll the journal directly there.
+      let scoped=false;
+      const options={block:"nearest",get container(){scoped=true;return "nearest"}};
+      if(tl.scopedScroll===undefined){
+        document.createElement("div").scrollIntoView(options);
+        tl.scopedScroll=scoped;
+      }
+      if(tl.scopedScroll)current.scrollIntoView(options);
+      else list.scrollTop+=rect.top<box.top?rect.top-box.top:rect.bottom-box.bottom;
+    }
+  }
 }
 function tlGo(i){
   const n=projectGraph?.events.length||0;
-  tl.idx=Math.max(0,Math.min(n,i));
-  if(tl.idx>=n&&tl.playing)tlStop();
-  history.replaceState(null,"",hash("replay",String(tl.idx)));
-  render();
-  document.querySelector(".tl-list .current")?.scrollIntoView({block:"nearest"});
+  i=Math.max(0,Math.min(n,i));
+  if(i===n)tlStop();
+  history.replaceState(history.state,"",hash("replay",String(i)));
+  document.getElementById("main").dataset.route=location.hash;
+  syncReplay(true);
 }
-function tlStop(){tl.playing=false;clearInterval(tl.timer);tl.timer=0}
-function tlPlay(){
-  tlStop();tl.playing=true;
-  if(tl.idx>=(projectGraph?.events.length||0))tl.idx=0;
-  tl.timer=setInterval(()=>{if(readRoute()[0]!=="replay"){tlStop();return}tlGo(tl.idx+1)},1000/tl.speed);
-  render();
+function tlStop(){tl.playing=false;clearInterval(tl.timer)}
+function tlTimer(){
+  clearInterval(tl.timer);
+  tl.timer=setInterval(()=>tlGo(tl.idx+1),1000/tl.speed);
+}
+function replayCommand(cmd){
+  const n=projectGraph?.events.length||0;
+  if(cmd==="help"){toggleHelp();return}
+  if(!n)return;
+  switch(cmd){
+    case "play":
+      if(tl.playing)tlStop();
+      else{if(tl.idx>=n)tlGo(0);tl.playing=true;tlTimer()}
+      break;
+    case "speed":case "faster":case "slower":{
+      const speeds=[1,2,4],i=speeds.indexOf(tl.speed);
+      tl.speed=speeds[cmd==="speed"?(i+1)%3:Math.max(0,Math.min(2,i+(cmd==="faster"?1:-1)))];
+      if(tl.playing)tlTimer();
+      break;
+    }
+    case "natural":tl.fit=false;break;
+    case "fit":tl.fit=true;break;
+    default:tlStop();tlGo(cmd==="start"?0:cmd==="end"?n:tl.idx+(cmd==="back"?-1:1));return;
+  }
+  syncReplay();
 }
 document.addEventListener("click",e=>{
-  const b=e.target.closest("[data-tl]");
-  if(b){const a=b.dataset.tl;if(a==="play")tl.playing?(tlStop(),render()):tlPlay();else{tlStop();tlGo(a==="start"?0:a==="end"?1e9:a==="back"?tl.idx-1:tl.idx+1)}return}
-  const l=e.target.closest("[data-tl-idx]");
-  if(l){e.preventDefault();tlStop();tlGo(Number(l.dataset.tlIdx))}
+  const ctrl=e.target.closest("[data-tl]");
+  if(ctrl){replayCommand(ctrl.dataset.tl);return}
+  const link=e.target.closest("[data-tl-idx]"),node=e.target.closest("[data-tl-node]");
+  const track=e.target.closest(".event-ticks");
+  if(track){
+    const box=track.getBoundingClientRect();
+    tlStop();tlGo(Math.round((e.clientX-box.left)/box.width*projectGraph.events.length));return;
+  }
+  if(!link&&!node)return;
+  e.preventDefault();tlStop();
+  if(link)tlGo(Number(link.dataset.tlIdx));
+  else{
+    const id=projectGraph.nodes[Number(node.dataset.tlNode)].id;
+    const idx=projectGraph.events.slice(0,tl.idx).findLastIndex(e=>e.node===id);
+    if(idx>=0)tlGo(idx+1);
+  }
+});
+document.addEventListener("mousedown",e=>{
+  if(e.button!==0||readRoute()[0]!=="replay")return;
+  const control=e.target.closest("[data-tl],[data-tl-node],[data-tl-idx]");
+  if(control){e.preventDefault();control.focus({preventScroll:true})}
 });
 document.addEventListener("input",e=>{if(e.target.id==="tl-scrub"){tlStop();tlGo(Number(e.target.value))}});
-document.addEventListener("change",e=>{if(e.target.id==="tl-speed"){tl.speed=Number(e.target.value)||1;if(tl.playing)tlPlay()}});
 
 // ---------------------------------------------------------------- versions
 function versionsView(parts){

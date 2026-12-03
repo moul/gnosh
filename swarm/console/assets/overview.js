@@ -33,6 +33,16 @@ function workHeading(ic,title,after=""){
 }
 const quantity=n=>`<span class="quantity">${n}</span>`;
 const dateLabel=at=>Number.isFinite(Date.parse(at))?new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(at)):"";
+function schedulerControls(status){
+  const inherited=PROJECT&&["paused","draining"].includes(status.controls?.global?.mode);
+  const resume=["paused","draining"].includes(status.state);
+  const disabled=!status.control_enabled||inherited||!online||postingControl;
+  const viewer=status.role==="viewer";
+  const scopeLabel=PROJECT?"project":"swarm";
+  return `<div class="control-wrap">${viewer?"":`<button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button>`}
+    ${status.role==="admin"&&status.control_enabled?`<button class="control-btn" data-intent="step" ${disabled||status.state==="step"?"disabled":""}>Step ${scopeLabel}</button>`:""}
+    <small id="control-note" role="status" ${viewer?'class="readonly-badge"':""}>${esc(viewer?"read-only":controlMessage||(!status.control_enabled?"Read-only control":inherited?"Paused across projects":"Project control"))}</small></div>`;
+}
 function runStatus(running){
   const status=offline?{state:"demo"}:insight.data.overview?.status||{};
   const stale=!offline&&!online;
@@ -43,11 +53,6 @@ function runStatus(running){
   const caption=stale?"Showing the last received snapshot":demo?"Demonstration scheduler":
     globalMode?`Swarm ${modes[globalMode]?.toLowerCase()||globalMode} · Project ${modes[status.controls["project/"+PROJECT]?.mode||"running"]?.toLowerCase()}`:
     status.reason||"Scheduler state unreported";
-  const inherited=PROJECT&&["paused","draining"].includes(globalMode);
-  const resume=["paused","draining"].includes(status.state);
-  const disabled=!status.control_enabled||inherited||stale||postingControl;
-  const viewer=status.role==="viewer";
-  const scopeLabel=PROJECT?"project":"swarm";
   const events=workEvents(),last=Date.parse(events.at(-1)?.at);
   const bins=Array(32).fill(0);
   for(let i=events.length-1;i>=0;i--){
@@ -59,14 +64,13 @@ function runStatus(running){
   const bars=bins.map((n,i)=>`<rect x="${i*5}" y="${29-25*n/max}" width="3" height="${1+25*n/max}" rx="1"/>`).join("");
   return `<section class="status-banner"><div class="status-main"><div class="status-symbol">${icon(title==="Paused"?"pause":running?"pulse":"signal",29)}</div><div><div class="banner-label">Swarm status</div><strong>${esc(title)}</strong><small>${esc(caption)}</small></div></div>
     ${events.length?`<div class="activity-signal"><svg viewBox="0 0 160 32" aria-label="Events per 30 seconds">${bars}</svg><small>Event activity · 16 min</small></div>`:""}
-    <div class="control-wrap">${viewer?"":`<button id="autopilot-toggle" class="control-btn" aria-describedby="control-note" ${disabled?"disabled":""} data-intent="${resume?"resume":"pause"}">${icon(resume?"play":"pause",18)} ${resume?"Resume":"Pause"} ${scopeLabel}</button>`}
-    ${status.role==="admin"&&status.control_enabled?`<button class="control-btn" data-intent="step" ${disabled||status.state==="step"?"disabled":""}>Step ${scopeLabel}</button>`:""}
-    <small id="control-note" role="status" ${viewer?'class="readonly-badge"':""}>${esc(viewer?"read-only":controlMessage||(!status.control_enabled?"Read-only control":inherited?"Paused across projects":"Project control"))}</small></div></section>`;
+    ${schedulerControls(status)}</section>`;
 }
 document.addEventListener("click",async e=>{
-  const button=e.target.closest("button[data-intent],button[data-decision]");
-  if(!button||button.disabled||postingControl||offline||!online||insight.data.overview?.status.role==="viewer"||!insight.data.overview?.status.control_enabled)return;
-  let path=apiURL("/console/v1/autopilot/control"),body={action:button.dataset.intent};
+  const button=e.target.closest("button[data-intent],button[data-decision],button[data-retry-run]");
+  const status=insight.data[readRoute()[0]]?.status||insight.data.overview?.status;
+  if(!button||button.disabled||postingControl||offline||!online||status?.role==="viewer"||!status?.control_enabled)return;
+  let path=button.dataset.path||apiURL("/console/v1/autopilot/control"),body=button.hasAttribute("data-retry-run")?{}:{action:button.dataset.intent};
   if(button.dataset.decision){
     const message=window.prompt(button.dataset.decision==="done"?"Completion note (optional)":"Review comment");
     if(message===null)return;
@@ -96,7 +100,7 @@ function runningCard(pairs){
     const a=(w.outgoing.get(f?.href)||[]).map(e=>w.nodes.get(e.to)).find(n=>n.a?.run_key===run.id);
     const log=m.events.filter(e=>e.kind==="run.log"&&e.run===run.id).at(-1);
     const detail=log?.text||a?.owner||run.session||"Starting session";
-    return `<a class="work-row" href="${esc(a?.href||f?.href||missionHref(m.id))}"><i class="live-dot"></i><div><strong>${esc(f?.title||run.frame)}</strong><small>${esc(detail)}</small></div><time>${Number.isFinite(a?.duration)?fmtSeconds(a.duration):"—"}</time></a>`;
+    return `<a class="work-row" href="${esc(hash("run",run.id))}"><i class="live-dot"></i><div><strong>${esc(f?.title||run.frame)}</strong><small>${esc(detail)}</small></div><time>${Number.isFinite(a?.duration)?fmtSeconds(a.duration):"—"}</time></a>`;
   }).join("");
   return `<section class="work-card running-card">${workHeading("pulse","Running now",quantity(pairs.length))}${rows||empty("No work running.")}${pairs.length>3?outlineLink(hash("fleet"),"All active sessions"):""}</section>`;
 }
@@ -159,7 +163,7 @@ function overviewView(){
 function timelineElements(events,idx){
   const f=eventFacts(events[idx]);
   const start=Math.max(0,Math.min(idx-2,events.length-5));
-  return `<div class="moment"><div class="moment-stamp"><span>${esc(f.kind)}</span><time>${esc(dateLabel(f.at))} · ${esc(stamp(f.at))} UTC</time></div><h2>${esc(f.title)}</h2><p>${esc(f.why)}</p>${originLink(f.cause,f.key)}${outlineLink(f.href,"Open in graph")}</div>
+  return `<div class="moment"><div class="moment-stamp"><span>${esc(f.kind)}</span><time>${esc(dateLabel(f.at))} · ${esc(stamp(f.at))} UTC</time></div><h2>${esc(f.title)}</h2><p>${esc(f.why)}</p>${originLink(f.cause,f.key)}${f.run&&f.cause?.node!=="attempt/"+f.run?outlineLink(hash("run",f.run),"Open run"):""}${outlineLink(f.href,"Open in graph")}</div>
     <div class="near-events">${events.slice(start,start+5).map((e,i)=>{
       const x=eventFacts(e);
       return `<a href="${esc(hash("timeline",x.key))}" ${idx===start+i?'aria-current="step"':""}><time>${esc(stamp(x.at))}</time><span>${esc(x.title)}</span><small>#${esc(x.key)}</small></a>`;

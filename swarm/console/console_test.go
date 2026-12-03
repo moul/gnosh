@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func get(t *testing.T, h http.Handler, host, target string) *httptest.ResponseRecorder {
@@ -137,5 +138,21 @@ func TestOnlyReadyInputsBecomeHumanCheckpoints(t *testing.T) {
 	}
 	if run.Worker != "w1" || run.Attempt != 2 || run.At != m.Actions[0].Since {
 		t.Fatalf("incomplete run %+v", run)
+	}
+}
+
+func TestDemoFeedRepeats(t *testing.T) {
+	f, err := loadScenario()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cycle := time.Duration(len(f.Events)-f.Initial+2) * time.Second
+	stream, events, _ := f.playhead(cycle-time.Second, time.Second)
+	if stream != f.Stream || len(events) != len(f.Events) {
+		t.Fatal(stream, len(events))
+	}
+	next, events, _ := f.playhead(cycle, time.Second)
+	if stream == next || len(events) != f.Initial {
+		t.Fatal(next, len(events))
 	}
 }

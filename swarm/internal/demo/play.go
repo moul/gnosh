@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -157,6 +158,10 @@ func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm
 	r := swarm.Report{Key: key, ID: session, Status: swarm.Running, EngineVersion: EngineVersion, Model: Model}
 	n := Notes{SessionNotes: swarm.SessionNotes{Session: session}, Worker: worker.Name, Profile: worker.Profile}
 	out := &swarm.Output{}
+	trace := runlog.Trace{Source: "simulator"}
+	record := func(e runlog.Event) { e.At = clock.Now(); trace.Add(e) }
+	record(runlog.Event{Kind: "system", Text: "Complete the assigned todo. Record the outcome in memory."})
+	record(runlog.Event{Kind: "prompt", Text: st.Prompt})
 	var werr error
 	var learned [][2]string
 	save := func() {
@@ -177,15 +182,32 @@ func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm
 		n.Rules = notes(mi.Rules, session)
 		if werr == nil {
 			werr = write(filepath.Join(dir, MemFile), n)
+			b, _ := json.Marshal(n)
+			record(runlog.Event{Kind: "memory", Text: string(b)})
+			if werr == nil {
+				werr = trace.Save(dir)
+			}
 		}
 	}
 	think := func(name, text string) swarm.MemNote { return swarm.MemNote{Name: name, Text: text, By: session} }
+	seq := 0
+	call := func(name, args string) string {
+		seq++
+		id := fmt.Sprintf("call-%d", seq)
+		record(runlog.Event{Kind: "call", Name: name, Args: args, ID: id, Tokens: &runlog.Tokens{Input: int64(80 + seq*7), Output: int64(4 + len(args)/4)}})
+		return id
+	}
 	push := func(f string, thoughts ...swarm.MemNote) {
+		args, _ := json.Marshal(map[string]any{"frame": f, "thoughts": thoughts})
+		id := call("mem.push", string(args))
 		n.Stack = append(n.Stack, Frame{Frame: f, Thoughts: thoughts})
+		record(runlog.Event{Kind: "result", ID: id, Text: f})
 		save()
 	}
 	pop := func(result string) {
+		id := call("mem.pop", result)
 		top := n.Stack[len(n.Stack)-1]
+		record(runlog.Event{Kind: "result", ID: id, Text: top.Frame})
 		n.Stack = n.Stack[:len(n.Stack)-1]
 		n.Popped = append(n.Popped, Popped{Frame: top.Frame, Result: result})
 		save()
@@ -199,6 +221,7 @@ func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm
 	if approach == "" {
 		approach = "Plan: " + strings.TrimSuffix(st.Prompt, ".") + ", then pop with what came of it."
 	}
+	record(runlog.Event{Kind: "assistant", Text: approach, Tokens: &runlog.Tokens{Input: 84, Output: int64(1 + len(approach)/4)}})
 	push(mi.ID, think("mission", mi.Brief))
 	push(st.ID, think("approach", approach))
 	if attempt > 1 {
@@ -208,21 +231,46 @@ func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm
 	runTools := func(from, to int) {
 		for i := from; i < to; i++ {
 			t := tools[i]
+			tc := toolCall(t, int64(share*1000), true)
 			push("tool: "+t, think("why", fmt.Sprintf("Step %d of %d: %s.", i+1, len(tools), t)))
+			id := call(tc.Name, tc.Input)
 			if i == from && (st.Role == "researcher" || st.Role == "builder" || st.Role == "chain") {
 				push("check: "+t, think("verify", "Check the output before relying on it."))
 				clock.Sleep(share / 2)
 				pop("output checked")
 				clock.Sleep(share / 2)
 			} else {
+				if werr == nil {
+					werr = trace.Save(dir)
+				}
 				clock.Sleep(share)
 			}
-			out.ToolCalls = append(out.ToolCalls, toolCall(t, int64(share*1000), true))
+			out.ToolCalls = append(out.ToolCalls, tc)
+			result := runlog.Event{Kind: "result", ID: id, Text: tc.Output}
+			switch tc.Name {
+			case "bash":
+				code := 0
+				result.ExitCode = &code
+				result.Split, result.Stdout = true, tc.Output
+			case "edit", "write":
+				result.Diff = "--- " + tc.Input + "\n+++ " + tc.Input + "\n@@ -1 +1 @@\n-status: pending\n+status: verified"
+			case "read":
+				result.Text = mi.Title + "\n" + mi.Brief
+			}
+			record(result)
 			pop("ok")
 		}
 	}
 	finish := func(code int, outcome string) (swarm.Report, error) {
 		r.ExitCode, r.Outcome, r.Output = &code, outcome, out
+		text := r.Text
+		if text == "" {
+			text = r.Error
+		}
+		record(runlog.Event{Kind: "report", Text: text, Error: code != 0, ExitCode: &code})
+		if werr == nil {
+			werr = trace.Save(dir)
+		}
 		return r, werr
 	}
 	failures := Failures(st)
@@ -250,9 +298,17 @@ func Play(dir, key string, attempt int, mi Mission, st Step, clock Clock) (swarm
 		runTools(0, len(tools)-1)
 		push("tool: "+last, think("why", "Call "+last+"."))
 		clock.Sleep(share / 2)
-		out.ToolCalls = append(out.ToolCalls, toolCall(last, int64(share*500), false))
+		tc := toolCall(last, int64(share*500), false)
+		out.ToolCalls = append(out.ToolCalls, tc)
 		out.Stderr = fmt.Sprintf("%s: %s %s", last, service, status)
 		r.Status = swarm.Failed
+		id := call(tc.Name, tc.Input)
+		event := runlog.Event{Kind: "result", ID: id, Text: out.Stderr, Error: true}
+		if tc.Name == "bash" {
+			event.Split, event.Stderr = true, out.Stderr
+			event.ExitCode = &code
+		}
+		record(event)
 		r.Error = fmt.Sprintf("%s answered %s", service, status)
 		if failures < 0 && attempt >= Policy.MaxAttempts {
 			r.Error = fmt.Sprintf("gave up after %d attempts (exponential backoff 3s, 6s, 12s): %s answered %s; escalated to the operator on duty", Policy.MaxAttempts, service, status)

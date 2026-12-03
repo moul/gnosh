@@ -12,6 +12,9 @@ import (
 // default, given in its comment. For the time and size limits, zero means
 // the default.
 type Options struct {
+	// SeparateOutput includes bounded stdout and stderr in local command receipts.
+	SeparateOutput bool
+
 	// Shell is the shell that runs commands: a POSIX shell that takes -c
 	// (bash, sh, dash, zsh). Empty means /bin/bash when it exists and
 	// /bin/sh when it does not.

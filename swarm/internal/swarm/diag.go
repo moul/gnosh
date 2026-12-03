@@ -96,6 +96,11 @@ func Diagnostics(mux *http.ServeMux, s *Store, in *Insight) {
 		}
 		write(w, 200, views)
 	})
+	mux.HandleFunc("GET /v1/live", func(w http.ResponseWriter, r *http.Request) { write(w, 200, s.liveWindow()) })
+	mux.HandleFunc("GET /v1/runs/{key}", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Run(r.PathValue("key"))
+		reply(w, 200, v, err)
+	})
 	mux.HandleFunc("GET /v1/attempts", func(w http.ResponseWriter, r *http.Request) {
 		limit, ok := uintParam(r, "limit")
 		if !ok || limit > 100000 {

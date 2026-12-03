@@ -73,6 +73,7 @@ func (l *live) buildTools() error {
 	}
 
 	so := shelltool.Options{
+		SeparateOutput:      l.inv.OutputFormat == cli.FormatStreamJSON && l.p.getenv("SWARM_GNOSH_RUN_DETAIL") == "1",
 		Environ:             func() []string { return slices.Clone(l.p.o.Environ) },
 		Env:                 l.cfg.CommandEnv(),
 		Scrub:               l.p.scrubbing(),

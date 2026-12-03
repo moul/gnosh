@@ -78,11 +78,11 @@ func TestSeedDemoFastClock(t *testing.T) {
 	if len(missions) != 22 {
 		t.Fatalf("%d missions at start, want 10 past and 12 live", len(missions))
 	}
-	var took, lost, spawned, escalated, approved bool
+	var took, lost, spawned, escalated, approved, continued bool
 	deadline := time.Now().Add(150 * time.Second)
-	for !(took && lost && spawned && escalated && approved) {
+	for !(took && lost && spawned && escalated && approved && continued) {
 		if time.Now().After(deadline) {
-			t.Fatalf("lost %v took over %v spawned %v escalated %v approved %v\n%s", lost, took, spawned, escalated, approved, stderr.String())
+			t.Fatalf("lost %v took over %v spawned %v escalated %v approved %v continued %v\n%s", lost, took, spawned, escalated, approved, continued, stderr.String())
 		}
 		time.Sleep(250 * time.Millisecond)
 		var j struct{ Entries []entry }
@@ -90,6 +90,8 @@ func TestSeedDemoFastClock(t *testing.T) {
 		for _, e := range j.Entries {
 			key := e.Mission + "/" + e.Action
 			switch {
+			case e.Kind == "mission.created" && e.Mission == "release-check-2":
+				continued = true
 			// The lost worker's attempt fails and swarmd retries it under
 			// the todo's policy: a store attempt, not a driver error.
 			case key == "storage-migration/schema/backfill" && e.Kind == "action.status" && e.To == "pending" && strings.Contains(e.Error, "lost"):

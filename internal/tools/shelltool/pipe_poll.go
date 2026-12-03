@@ -3,6 +3,7 @@
 package shelltool
 
 import (
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -16,8 +17,8 @@ import (
 // intake. Whoever holds that lock then knows that no piece is on its way
 // from the pipe to the output, and can tell from the pipe alone whether
 // the pump has caught up (see pipeState).
-func (j *job) readOutput(buf []byte) {
-	conn, err := j.pipe.SyscallConn()
+func (j *job) readOutput(pipe *os.File, buf []byte) {
+	conn, err := pipe.SyscallConn()
 	if err != nil {
 		return
 	}
@@ -34,7 +35,7 @@ func (j *job) readOutput(buf []byte) {
 				return false
 			}
 			if n > 0 {
-				j.take(buf[:n])
+				j.take(pipe, buf[:n])
 			}
 			return true
 		})
@@ -76,12 +77,22 @@ func readNow(fd int, buf []byte, ask []unix.PollFd) (int, error) {
 // means that everything written so far has been taken in. known is false
 // when the pipe could not be asked, as when it has just been closed.
 func (j *job) pipeState() (waiting bool, taken int64, writers, known bool) {
-	conn, err := j.pipe.SyscallConn()
-	if err != nil {
-		return false, 0, false, false
-	}
 	j.intake.Lock()
 	defer j.intake.Unlock()
+	waiting, writers, known = pipeReadiness(j.pipe)
+	if j.errPipe != nil {
+		w, open, ok := pipeReadiness(j.errPipe)
+		waiting, writers, known = waiting || w, writers || open, known && ok
+	}
+	taken, _, _ = j.out.size()
+	return
+}
+
+func pipeReadiness(pipe *os.File) (waiting, writers, known bool) {
+	conn, err := pipe.SyscallConn()
+	if err != nil {
+		return false, false, false
+	}
 	fds := []unix.PollFd{{Events: unix.POLLIN}}
 	var askErr error
 	err = conn.Control(func(fd uintptr) {
@@ -93,9 +104,8 @@ func (j *job) pipeState() (waiting bool, taken int64, writers, known bool) {
 		}
 	})
 	if err != nil || askErr != nil {
-		return false, 0, false, false
+		return false, false, false
 	}
-	taken, _, _ = j.out.size()
 	// The kernel reports a hang-up on a pipe once its last writer has gone.
-	return fds[0].Revents&unix.POLLIN != 0, taken, fds[0].Revents&unix.POLLHUP == 0, true
+	return fds[0].Revents&unix.POLLIN != 0, fds[0].Revents&unix.POLLHUP == 0, true
 }

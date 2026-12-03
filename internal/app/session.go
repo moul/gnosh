@@ -111,15 +111,16 @@ type live struct {
 	rootTrust   map[string]bool
 	// addedDirs are the folders /add-dir added, which a new start of the
 	// session (/restart, /cd) is given as --add-dir.
-	addedDirs []string
-	agent     *agent.Agent
-	facts     *Session
-	contribs  []joined
-	slash     *slashSet
-	front     Frontend
-	flog      *fileLog
-	crash     *crashFile
-	debugPage *debugPage
+	addedDirs     []string
+	agent         *agent.Agent
+	facts         *Session
+	memStatusPath string
+	contribs      []joined
+	slash         *slashSet
+	front         Frontend
+	flog          *fileLog
+	crash         *crashFile
+	debugPage     *debugPage
 
 	// ctx ends when the session is closed. What runs beside the session
 	// and is not waited for (a hook nobody reads the answer of) runs
@@ -507,6 +508,7 @@ func (p *program) openSession(ctx context.Context, st *startup, front Frontend, 
 			ho.Fires = fires
 		}
 	}
+	l.memStatusPath = ho.MemStatus
 	runner, err := hooks.NewRunner(hc, ho)
 	if err != nil {
 		return l, fmt.Errorf("the hooks cannot be run as they are configured:\n%w", err)

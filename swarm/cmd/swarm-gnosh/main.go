@@ -2,11 +2,11 @@
 package main
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
 	"github.com/gnosh-ai/gnosh/swarm/internal/driver"
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -69,18 +70,29 @@ type intent struct {
 	PromptHash string `json:"prompt_sha256"`
 }
 
+// Serialize publications for one run across the scheduler and independent
+// inspectors. Closing the descriptor releases the advisory lock.
+func lockRun(j swarm.Job) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(j.Control, j.Key+".json.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
 func launch(j swarm.Job, name string) (string, error) {
 	// gnoshctl start chooses its own session UUID. Once the intent exists
 	// only find is safe, even if the caller died before reading stdout.
 	path := filepath.Join(j.Control, j.Key+".json")
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockRun(j)
 	if err != nil {
 		return "", err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return "", err
-	}
 	want := intent{j.Mission, j.Action, fmt.Sprintf("%x", sha256.Sum256([]byte(j.Prompt)))}
 	data, err := os.ReadFile(path)
 	var cmd *exec.Cmd
@@ -96,6 +108,7 @@ func launch(j swarm.Job, name string) (string, error) {
 			return "", err
 		}
 		cmd = ctl(j, "start", name, j.Prompt)
+		cmd.Env = append(os.Environ(), "SWARM_GNOSH_RUN_DETAIL=1")
 	default:
 		return "", err
 	}
@@ -111,6 +124,7 @@ func launch(j swarm.Job, name string) (string, error) {
 }
 
 type agentRow struct {
+	Log   string `json:"log"`
 	ID    string `json:"sessionId"`
 	Name  string `json:"name"`
 	Cwd   string `json:"cwd"`
@@ -156,6 +170,12 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	if len(matches) != 1 || matches[0].ID != r.ID {
 		return r, fmt.Errorf("cannot uniquely match session %s in project %s", r.ID, j.Mission)
 	}
+	logPath := matches[0].Log
+	if logPath != "" {
+		if err := captureLog(j, logPath); err != nil {
+			return r, fmt.Errorf("read session log: %w", err)
+		}
+	}
 	switch state := matches[0].State; state {
 	case "working", "blocked":
 		r.Status = swarm.Running
@@ -168,7 +188,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 		r.Error = "Gnosh session " + state
 		r.Output = &swarm.Output{Stderr: r.Error}
 	case "done":
-		return result(j, r)
+		return result(j, r, logPath)
 	default:
 		return r, fmt.Errorf("unexpected Gnosh session state %q", state)
 	}
@@ -176,6 +196,7 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 }
 
 type resultEvent struct {
+	Errors  []string                   `json:"errors"`
 	Message json.RawMessage            `json:"message"`
 	Type    string                     `json:"type"`
 	Session string                     `json:"session_id"`
@@ -248,75 +269,99 @@ func (e resultEvent) usage() *autopilot.Usage {
 	return &autopilot.Usage{Tokens: tokens, CostMicros: cost}
 }
 
-// Read only terminal runs. The client follows a live log indefinitely.
-// A single new session must have exactly one attributable terminal turn.
-func result(j swarm.Job, r swarm.Report) (swarm.Report, error) {
-	cmd := ctl(j, "events", r.ID)
-	out, err := cmd.StdoutPipe()
+// Older registry rows lack a log path. Their terminal event stream is still
+// available through gnoshctl. Validate the entire receipt before committing work.
+func result(j swarm.Job, r swarm.Report, path string) (swarm.Report, error) {
+	var src io.Reader
+	var cmd *exec.Cmd
+	if path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return r, err
+		}
+		defer f.Close()
+		src = f
+	} else {
+		cmd = ctl(j, "events", r.ID)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return r, err
+		}
+		if err := cmd.Start(); err != nil {
+			return r, err
+		}
+		src = out
+	}
+	t := runlog.Trace{Source: "gnosh"}
+	count, totalCalls := 0, 0
+	hasCalls := false
+	var event resultEvent
+	invalid := false
+	_, err := readLines(src, func(line []byte) {
+		if path == "" {
+			captureLine(&t, line, r.ID)
+		}
+		var v resultEvent
+		if json.Unmarshal(line, &v) != nil {
+			// The registry log also carries plain process diagnostics. The
+			// gnoshctl fallback promises one JSON envelope per line.
+			invalid = invalid || path == ""
+			return
+		}
+		if v.Session != r.ID {
+			invalid = invalid || v.Type == "result"
+			return
+		}
+		if n, ok := v.toolCalls(r.ID); ok {
+			totalCalls += n
+			hasCalls = true
+		}
+		if v.Type == "result" {
+			count++
+			event = v
+		}
+	}, func() { t.Truncated = true })
+	if cmd != nil {
+		if err != nil {
+			_ = cmd.Process.Kill()
+		}
+		err = errors.Join(err, cmd.Wait())
+	}
 	if err != nil {
 		return r, err
 	}
-	if err := cmd.Start(); err != nil {
-		return r, err
-	}
-	s := bufio.NewScanner(out)
-	s.Buffer(make([]byte, 16<<10), 1<<20)
-	count := 0
-	var invalid, hasCalls bool
-	totalCalls := 0
-	for s.Scan() {
-		var event resultEvent
-		if err := json.Unmarshal(s.Bytes(), &event); err != nil {
-			invalid = true
-			continue
-		}
-		if event.Type != "result" {
-			if n, ok := event.toolCalls(r.ID); ok {
-				totalCalls += n
-				hasCalls = true
-			}
-			continue
-		}
-		if event.Session != r.ID || event.IsError == nil {
-			invalid = true
-			continue
-		}
-		count++
-		// The same attempt record as the simulator's: output, exit code,
-		// outcome, and the engine version and model that ran it.
-		code := 0
-		r.Model, r.EngineVersion = event.model(), engineVersion()
-		r.Usage = event.usage()
-		if *event.IsError {
-			code = 1
-			r.Status, r.Outcome = swarm.Failed, swarm.OutcomeFailed
-			r.Error = "Gnosh reported a failed turn: " + event.Text
-			r.Output = &swarm.Output{Stderr: event.Text}
-		} else {
-			r.Status, r.Outcome = swarm.Succeeded, swarm.OutcomeSucceeded
-			r.Text = event.Text
-			if err := commitWork(j.Project, j.Mission, j.Action); err != nil {
-				return r, fmt.Errorf("commit mission work: %w", err)
-			}
-			if sum := checkoutSummary(j.Project); sum != "" {
-				r.Text += "\n\n" + sum
-			}
-			r.Text += "\n" + event.tokenLine()
-			r.Output = &swarm.Output{Text: r.Text}
-		}
-		r.ExitCode = &code
-	}
-	if err := s.Err(); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return r, err
-	}
-	if err := cmd.Wait(); err != nil {
-		return r, err
-	}
-	if invalid || count != 1 {
+	if invalid || count != 1 || event.IsError == nil {
 		return r, fmt.Errorf("expected one valid terminal event for session %s, got %d", r.ID, count)
 	}
+	if path == "" {
+		if err := t.Save(filepath.Join(j.Control, j.Key)); err != nil {
+			return r, err
+		}
+	}
+	code := 0
+	r.Model, r.EngineVersion = event.model(), engineVersion()
+	r.Usage = event.usage()
+	if *event.IsError {
+		code = 1
+		r.Status, r.Outcome = swarm.Failed, swarm.OutcomeFailed
+		if event.Text == "" {
+			event.Text = strings.Join(event.Errors, "\n")
+		}
+		r.Error = "Gnosh reported a failed turn: " + event.Text
+		r.Output = &swarm.Output{Stderr: event.Text}
+	} else {
+		r.Status, r.Outcome = swarm.Succeeded, swarm.OutcomeSucceeded
+		r.Text = event.Text
+		if err := commitWork(j.Project, j.Mission, j.Action); err != nil {
+			return r, fmt.Errorf("commit mission work: %w", err)
+		}
+		if sum := checkoutSummary(j.Project); sum != "" {
+			r.Text += "\n\n" + sum
+		}
+		r.Text += "\n" + event.tokenLine()
+		r.Output = &swarm.Output{Text: r.Text}
+	}
+	r.ExitCode = &code
 	if hasCalls {
 		r.Output.ToolCallCount = &totalCalls
 	}

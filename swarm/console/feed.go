@@ -7,45 +7,48 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 )
 
 const protocol = "swarm-console/1"
 
 type event struct {
 	autopilot.Origin
-	Synthetic   bool     `json:"synthetic,omitempty"`
-	Seq         int      `json:"seq"`
-	At          string   `json:"at,omitempty"`
-	Kind        string   `json:"kind"`
-	Mission     string   `json:"mission,omitempty"`
-	ID          string   `json:"id"`
-	Title       string   `json:"title,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Requires    []string `json:"requires,omitempty"`
-	Missions    []string `json:"missions,omitempty"`
-	Brief       string   `json:"brief,omitempty"`
-	Root        string   `json:"root,omitempty"`
-	Parent      string   `json:"parent,omitempty"`
-	State       string   `json:"state,omitempty"`
-	Path        string   `json:"path,omitempty"`
-	Depends     []string `json:"depends,omitempty"`
-	Worker      string   `json:"worker,omitempty"`
-	Attempt     int      `json:"attempt,omitempty"`
-	ActionKind  string   `json:"action_kind,omitempty"`
-	Session     string   `json:"session,omitempty"`
-	Prompt      string   `json:"prompt,omitempty"`
-	Frame       string   `json:"frame,omitempty"`
-	Run         string   `json:"run,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	Cause       string   `json:"cause,omitempty"`
-	Text        string   `json:"text,omitempty"`
-	Detail      string   `json:"detail,omitempty"`
-	Artifact    string   `json:"artifact,omitempty"`
-	Revision    uint64   `json:"revision,omitempty"`
+	RunEvents   []runlog.Event `json:"run_events,omitempty"`
+	Synthetic   bool           `json:"synthetic,omitempty"`
+	Seq         int            `json:"seq"`
+	At          string         `json:"at,omitempty"`
+	Kind        string         `json:"kind"`
+	Mission     string         `json:"mission,omitempty"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Requires    []string       `json:"requires,omitempty"`
+	Missions    []string       `json:"missions,omitempty"`
+	Brief       string         `json:"brief,omitempty"`
+	Root        string         `json:"root,omitempty"`
+	Parent      string         `json:"parent,omitempty"`
+	State       string         `json:"state,omitempty"`
+	Path        string         `json:"path,omitempty"`
+	Depends     []string       `json:"depends,omitempty"`
+	Worker      string         `json:"worker,omitempty"`
+	Attempt     int            `json:"attempt,omitempty"`
+	ActionKind  string         `json:"action_kind,omitempty"`
+	Session     string         `json:"session,omitempty"`
+	Prompt      string         `json:"prompt,omitempty"`
+	Frame       string         `json:"frame,omitempty"`
+	Run         string         `json:"run,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
+	Cause       string         `json:"cause,omitempty"`
+	Text        string         `json:"text,omitempty"`
+	Detail      string         `json:"detail,omitempty"`
+	Artifact    string         `json:"artifact,omitempty"`
+	Revision    uint64         `json:"revision,omitempty"`
 }
 
 type batch struct {
@@ -69,15 +72,25 @@ type readFeed func(*http.Request) (string, []event, error)
 func simulator(f scenario, step time.Duration) readFeed {
 	start := time.Now()
 	return func(_ *http.Request) (string, []event, error) {
-		end := f.Initial
-		if step > 0 {
-			end += int(time.Since(start) / step)
-		}
-		return f.Stream, f.Events[:min(end, len(f.Events))], nil
+		return f.playhead(time.Since(start), step)
 	}
 }
 
-func feedHandler(source string, read readFeed) http.HandlerFunc {
+// A new stream signals the reset even if a disconnected browser misses a whole cycle.
+func (f scenario) playhead(elapsed, step time.Duration) (string, []event, error) {
+	if step == 0 {
+		return f.Stream, f.Events[:f.Initial], nil
+	}
+	tick := int(elapsed / step)
+	steps := len(f.Events) - f.Initial + 2
+	stream := f.Stream
+	if cycle := tick / steps; cycle > 0 {
+		stream += "-" + strconv.Itoa(cycle)
+	}
+	return stream, f.Events[:min(f.Initial+tick%steps, len(f.Events))], nil
+}
+
+func feedHandler(source string, read readFeed, access accessPolicy) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		after := 0
@@ -98,8 +111,28 @@ func feedHandler(source string, read readFeed) http.HandlerFunc {
 		if reset {
 			after = 0
 		}
+		result := batch{protocol, source, stream, len(events), reset, events[after:]}
+		if access.resolve(r).Role == "viewer" {
+			result.Events = slices.Clone(result.Events)
+			for i := range result.Events {
+				e := &result.Events[i]
+				e.Prompt = publicNoteText(e.Prompt)
+				if e.Kind == "run.log" || e.Kind == "run.ended" {
+					e.Text = publicNoteText(e.Text)
+				}
+				if len(e.RunEvents) > 0 {
+					e.RunEvents = slices.Clone(e.RunEvents)
+					for j := range e.RunEvents {
+						ev := &e.RunEvents[j]
+						for _, field := range []*string{&ev.Text, &ev.Args, &ev.Name, &ev.Meta, &ev.Diff, &ev.Stdout, &ev.Stderr, &ev.Agent, &ev.ID, &ev.Turn} {
+							*field = publicRunValue(*field).(string)
+						}
+					}
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(batch{protocol, source, stream, len(events), reset, events[after:]})
+		_ = json.NewEncoder(w).Encode(result)
 	}
 }
 

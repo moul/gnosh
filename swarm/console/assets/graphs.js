@@ -101,7 +101,7 @@ function mxGantt(A,t0,now){
     const s0=mxAt(a.started_at),e=a.ended_at?mxAt(a.ended_at):now;
     if(!Number.isFinite(s0))continue;
     const x1=x(s0),x2=Math.max(x1+2,x(e)),y=T+lanes.indexOf(a.worker||"none")*LH+4;
-    s+=`<a href="${esc(hash("todo",a.mission,a.action))}"><rect class="bar ${esc(a.outcome)}" x="${x1.toFixed(1)}" y="${y}" width="${(x2-x1).toFixed(1)}" height="${LH-8}" rx="2" fill="${outcomeColors[a.outcome]||chartColors.open}"><title>${esc(mxTip(a,now))}</title></rect></a>`;
+    s+=`<a href="${esc(runPageHref(a))}"><rect class="bar ${esc(a.outcome)}" x="${x1.toFixed(1)}" y="${y}" width="${(x2-x1).toFixed(1)}" height="${LH-8}" rx="2" fill="${outcomeColors[a.outcome]||chartColors.open}"><title>${esc(mxTip(a,now))}</title></rect></a>`;
   }
   const xn=x(now).toFixed(1);
   s+=chartTimeAxis(t0,t1,L,W-R,T+h)+`<line class="now-line" x1="${xn}" x2="${xn}" y1="${T-2}" y2="${T+h}"/><text class="now-label" x="${xn}" y="${T+h+30}" text-anchor="middle">now</text>`;

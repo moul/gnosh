@@ -605,3 +605,63 @@ func TestStreamJSONInputWithAJSONSchema(t *testing.T) {
 		t.Errorf("the results' structured output: %v\n%s", counts, r.out)
 	}
 }
+
+func TestSwarmRunToolDetails(t *testing.T) {
+	w := apptest.NewWorld(t,
+		apptest.Reply{Calls: []apptest.Call{{ID: "read", Name: "Read", Args: `{"file_path":"sample.txt"}`}}},
+		apptest.Reply{Calls: []apptest.Call{{ID: "edit", Name: "Edit", Args: `{"file_path":"sample.txt","old_string":"before","new_string":"after"}`}}},
+		apptest.Reply{Calls: []apptest.Call{{ID: "shell", Name: "Bash", Args: `{"command":"printf out; printf err >&2; exit 3"}`}}},
+		apptest.Reply{Text: "Finished."})
+	w.Write("sample.txt", "before\n")
+	o := testOptions(w, "-y", "-p", "--output-format", "stream-json", "Check the file.")
+	o.Environ = append(o.Environ, "SWARM_GNOSH_RUN_DETAIL=1")
+	r := runWith(t, t.Context(), o).wantCode(t, 0)
+	var diff, shell bool
+	for _, event := range jsonLines(t, r.out) {
+		if patch, ok := event["diff"].(string); ok {
+			diff = strings.Contains(patch, "-before") && strings.Contains(patch, "+after")
+		}
+		if meta, ok := event["tool_use_result"].(map[string]any); ok && meta["stdout"] == "out" {
+			shell = meta["stderr"] == "err" && meta["exitCode"] == float64(3)
+		}
+	}
+	if !diff || !shell {
+		t.Errorf("edit diff captured = %t, separated command output captured = %t", diff, shell)
+	}
+}
+
+func TestSwarmRunBackgroundCommand(t *testing.T) {
+	w := apptest.NewWorld(t,
+		apptest.Reply{Calls: []apptest.Call{{ID: "job", Name: "Bash", Args: `{"command":"sleep 0.4; printf one; printf two >&2; exit 4","run_in_background":true}`}}},
+		apptest.Reply{Text: "Started."},
+		apptest.Reply{Text: "Finished."})
+	o := testOptions(w, "-y", "-p", "--output-format", "stream-json", "Check the job.")
+	o.Environ = append(o.Environ, "SWARM_GNOSH_RUN_DETAIL=1")
+	r := runWith(t, t.Context(), o).wantCode(t, 0)
+	var call string
+	var ended bool
+	finals, turns := 0, 0
+	lines := jsonLines(t, r.out)
+	for _, e := range lines {
+		switch e["type"] {
+		case "assistant":
+			m := e["message"].(map[string]any)
+			for _, b := range m["content"].([]any) {
+				block := b.(map[string]any)
+				if block["name"] == "Bash" {
+					call, _ = block["id"].(string)
+				}
+			}
+		case "shell_end":
+			meta, _ := e["tool_use_result"].(map[string]any)
+			ended = call != "" && e["tool_use_id"] == call && meta["stdout"] == "one" && meta["stderr"] == "two" && meta["exitCode"] == float64(4)
+		case "turn_result":
+			turns++
+		case "result":
+			finals++
+		}
+	}
+	if !ended || finals != 1 || turns < 1 || lines[len(lines)-1]["result"] != "Finished." {
+		t.Fatalf("background receipt %v, turn results %d, final reports %d", ended, turns, finals)
+	}
+}

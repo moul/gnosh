@@ -174,6 +174,7 @@ function mapPanel(n){
   return `<aside class="node-panel" id="node-panel" data-keep-scroll aria-label="Node details">
     <div class="detail-cap"><span>${icon(typeIcon[n.type],15)} ${esc(n.type)} details</span><button class="tool-square" data-map="details" aria-label="Close node details">${icon("drop",16)}</button></div>
     <h2>${esc(n.title)}</h2><code>${esc(n.id)}</code><dl class="facts"><dt>State</dt><dd>${workChip(n)}</dd>${n.a?`<dt>Tokens</dt><dd>${attemptTokens(n.a)}</dd>`:""}${n.score?`<dt>Score</dt><dd>${esc(n.score.value)} ${esc(n.score.metric||"")}</dd>`:""}${n.owner?`<dt>Owner</dt><dd>${esc(n.owner)}</dd>`:""}${Number.isFinite(n.duration)?`<dt>Duration</dt><dd>${fmtSeconds(n.duration)}</dd>`:""}</dl>
+    ${n.a?outlineLink(runPageHref(n.a),"Open run"):""}
     <h3>Why</h3><p>${esc(why)}</p>${originLink(n.caused_by)}${cause?outlineLink(cause.from,w.nodes.get(cause.from).title):""}
     <h3>Output</h3>${evidence.map(([label,body])=>`<strong class="output-label">${esc(label)}</strong><pre>${esc(body)}</pre>`).join("")||"<p>No output recorded.</p>"}
     ${related.length?`<h3>Related nodes</h3><ul>${related.map(([href,label])=>`<li><a href="${esc(href)}"><small>${esc(label)}</small>${esc(w.nodes.get(href).title)} ${icon("chevron",12)}</a></li>`).join("")}</ul>`:""}</aside>`;

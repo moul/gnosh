@@ -100,8 +100,8 @@ async function checkGroupedProgramme(page,demo){
     await fs.mkdir(path.dirname(shot("home")),{recursive:true});
     const demo=pathToFileURL(bin("demo.html")).href;
     async function menu(view,label){
-      await view.locator(".more-nav summary").click();
-      await view.locator(".more-nav").getByRole("link",{name:label,exact:true}).click();
+      if(await view.locator("#nav-open").isVisible())await view.locator("#nav-open").click();
+      await view.locator("#nav").getByRole("link",{name:label,exact:true}).click();
     }
     const fitPhone=async view=>{
       assert.ok(await view.evaluate(()=>document.documentElement.scrollWidth<=390),"Overflow on "+view.url());
@@ -117,10 +117,54 @@ async function checkGroupedProgramme(page,demo){
         await view.screenshot({path:shot(device+"-"+name),animations:"disabled"});
       };
       await view.goto(demo);
+      await visible(view.getByRole("heading",{name:"Swarm live"}));
+      if(phone){
+        assert.ok(await view.locator("#sidebar").isHidden());
+        await view.locator("#nav-open").click();
+      }
+      const links=view.locator("#nav a");
+      assert.deepEqual(await links.evaluateAll(els=>els.map(a=>a.getAttribute("aria-label"))),
+        ["Home","Live","Graph","Timeline","Graph replay","Objectives","Goals","Missions","Notes","Runs","Fleet","Workers","Sessions","Memory","Versions","History","Log","Metrics","Doctor"]);
+      assert.equal(await view.locator('#nav a[aria-current="page"]').getAttribute("aria-label"),"Live");
+      if(phone){
+        await capture("drawer");
+        await view.keyboard.press("Escape");
+        assert.ok(await view.locator("#sidebar").isHidden());
+      }else{
+        await view.getByRole("button",{name:"Collapse sidebar"}).click();
+        assert.ok(await links.first().locator("span").isHidden());
+        await view.getByRole("button",{name:"Expand sidebar"}).click();
+      }
+      await capture("live");
+      if(phone)await view.emulateMedia({reducedMotion:"reduce"});
+      const card=view.locator('.live-card[data-run-key="RUN-18"]');
+      const transcript=await card.locator(".mini-transcript").innerText();
+      await view.locator("#advance").click();
+      assert.notEqual(await card.locator(".mini-transcript").innerText(),transcript);
+      if(phone)assert.equal(await view.locator(".live-card").evaluateAll(els=>els.flatMap(el=>el.getAnimations()).length),0);
+      await view.locator("#live-scrub").focus();
+      await view.keyboard.press("ArrowLeft");
+      const offset=await view.locator("#live-scrub").inputValue();
+      assert.ok(Number(offset)<Number(await view.locator("#live-scrub").getAttribute("max")));
+      await card.click();
+      await visible(view.locator(".run-page .run-stream"));
+      assert.ok(await view.locator("#sidebar").isHidden());
+      assert.ok(view.url().endsWith("/run/RUN-18"));
+      await capture("run");
+      await view.getByRole("link",{name:"Shell",exact:true}).click();
+      await view.keyboard.press("Escape");
+      await visible(card);
+      assert.equal(await view.locator("#live-scrub").inputValue(),offset);
+      await card.click();
+      await view.goBack();
+      await visible(card);
+      await view.locator("#live-follow").click();
+      await menu(view,"Home");
+      await view.reload();
       await visible(view.getByRole("heading",{name:"Control room"}));
       assert.ok(await view.getByRole("button",{name:"Pause swarm"}).isDisabled());
       await capture("home");
-      await view.locator("#nav").getByRole("link",{name:"Graph",exact:true}).click();
+      await menu(view,"Graph");
       await visible(view.locator("#map-svg"));
       await capture("programme");
       await view.locator('#map-world a[href="#/graph/%40roadmap"]').click();
@@ -229,12 +273,47 @@ async function checkGroupedProgramme(page,demo){
     await page.getByRole("button",{name:"Next event"}).click();
     console.log("Chromium: home, five graph levels, pan/pinch, fit, search, output, cause links, timeline scrub and deep links; light desktop and dark phone");
 
+    await page.goto(demo+"#/run/RUN-17/shell");
+    await visible(page.locator(".run-page").getByText("Bash",{exact:true}));
+    await page.getByRole("link",{name:"Memory",exact:true}).last().click();
+    await visible(page.locator(".run-memory-part ol").first());
+    // A backfilled demo run has the same on-disk conversation as a live
+    // scripted worker, including file changes, shell results and earlier stacks.
+    const seeded=start("swarm-console",["-listen","127.0.0.1:0","-data",path.join(state,"seeded"),"-seed-demo","-demo-speed","4"]);
+    const [seedAddress]=await once(seeded.stdout,"data");
+    const seedRoot=new URL(String(seedAddress).trim());
+    const seedAPI=new URL("/console/v1/p/demo/attempts?mission=ci-cache&action=build-a",seedRoot);
+    const seedAttempts=await (await page.request.get(seedAPI.href)).json();
+    const sample=seedAttempts.attempts[0].run_key;
+    const sampleURL=new URL("/p/demo/#/run/"+sample,seedRoot).href;
+    await page.goto(sampleURL);
+    await visible(page.locator(".run-diff .add").first());
+    await visible(page.getByText("Simulated session",{exact:true}));
+    await page.getByRole("link",{name:"Shell",exact:true}).click();
+    await visible(page.getByRole("heading",{name:"Shell",exact:true}));
+    await visible(page.locator(".run-page").getByText("Exit 0",{exact:true}));
+    await visible(page.locator(".run-page").getByText("stdout",{exact:true}));
+    assert.equal(await page.locator(".run-stream .run-event").count(),2);
+    await page.getByRole("link",{name:"Memory",exact:true}).last().click();
+    const picker=page.locator("#run-memory-point");
+    await visible(picker);
+    await picker.selectOption({index:1});
+    await page.waitForURL(u=>/\/memory\/\d+$/.test(u.hash));
+    await visible(page.locator(".run-memory-part ol li").first());
+    await page.goto(new URL("/p/demo/#/live",seedRoot).href);
+    const working=page.locator('.lane-running a[data-run-key]:has(.mini-transcript b)');
+    await visible(working.first());
+    const moving=await working.evaluateAll(els=>els.map(el=>el.dataset.runKey));
+    await page.waitForFunction(keys=>[...document.querySelectorAll('.live-recent [data-run-key]')].some(card=>keys.includes(card.dataset.runKey)),moving,{timeout:60000});
+    await page.locator("#live-span").selectOption("1");
+    await page.screenshot({path:shot("seeded-live"),animations:"disabled"});
+    await stop(seeded);
     // A scoped HTTP intent reaches the socket only on the opt-in console.
     let daemon=startDaemon();
     await retry(()=>socketRequest(socket,"GET","/v1/health"));
     const preview=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket],{env:{...process.env,SWARM_CONSOLE_CONTROL_STUB:"1"}});
     const [previewAddress]=await once(preview.stdout,"data");
-    await page.goto(String(previewAddress).trim()+"/p/demo/");
+    await page.goto(String(previewAddress).trim()+"/p/demo/#/live");
     const pilot=()=>socketRequest(socket,"GET","/v1/p/demo/autopilot/status");
     await page.getByRole("button",{name:"Pause project"}).click();
     await retry(async()=>(await pilot()).mode==="paused");
@@ -243,7 +322,8 @@ async function checkGroupedProgramme(page,demo){
     await retry(async()=>(await pilot()).mode==="running");
     await stop(preview);
     for(const id of ["compatibility","acceptance"]){
-      const actions=[{id:"verify",kind:"gnosh",prompt:"Check "+id}];
+      const actions=[{id:"verify",kind:"gnosh",prompt:"Check "+id+(id==="acceptance"?" group/task#7":"")}];
+      if(id==="compatibility")actions.push({id:"check/report",kind:"gate",depends_on:["verify"]});
       if(id==="acceptance")actions.push({id:"validation",kind:"input"});
       await socketRequest(socket,"PUT","/v1/missions/"+id,{actions});
     }
@@ -257,6 +337,15 @@ async function checkGroupedProgramme(page,demo){
     const consoleProcess=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket]);
     const [address]=await once(consoleProcess.stdout,"data");
     const url=String(address).trim()+"/p/demo";
+    await page.goto(url+"/#/live");
+    const watchedRun=page.locator('.lane-running .live-card').filter({hasText:"Check acceptance [ref]"});
+    await visible(watchedRun);
+    assert.ok(!(await watchedRun.innerText()).includes("group/task#7"));
+    assert.equal(await page.locator("main [data-intent]").count(),0);
+    await watchedRun.click();
+    await visible(page.locator(".run-stream").getByText("Check acceptance [ref]",{exact:true}));
+    await page.keyboard.press("Escape");
+    await visible(watchedRun);
     await page.goto(url+"/#/fleet");
     await visible(page.getByText("Live feed"));
     await visible(page.getByRole("heading",{name:"validation",exact:true}));
@@ -276,10 +365,34 @@ async function checkGroupedProgramme(page,demo){
     await visible(page.locator(".session-table .session-link").first());
     assert.deepEqual(await page.locator(".session-table .session-link").allTextContents(),ids);
     assert.deepEqual(await Promise.all(running.map(readPid)),pids);
+    const keyOf=id=>running.find(m=>m.id===id).actions[0].run_key;
+    const runHash="#/run/"+keyOf("compatibility");
+    await page.locator('.run-link[href="'+runHash+'"]').click();
+    await visible(page.getByRole("heading",{name:"Conversation",exact:true}));
+    await visible(page.locator(".run-stream").getByText("Task prompt",{exact:true}));
+    await visible(page.locator(".run-stream").getByText("Check compatibility",{exact:true}));
+    assert.equal(await page.locator(".run-actions button").count(),0);
     for(const m of running){
       await fs.writeFile(path.join(state,"projects","demo","control",m.id,m.actions[0].run_key,"release"),"");
     }
     await retry(async()=>(await current()).every(m=>m.actions[0].status==="succeeded"));
+    await visible(page.locator(".run-stream").getByText("Final report",{exact:true}));
+    await page.getByRole("link",{name:"Shell",exact:true}).click();
+    await visible(page.getByText("No shell commands ran."));
+    await page.getByRole("link",{name:"Memory",exact:true}).last().click();
+    await visible(page.getByText("The stack is empty."));
+    await page.setViewportSize({width:390,height:844});
+    await fitPhone(page);
+    const adjacent=page.locator('a[data-run-nav^="timeline-"]');
+    const direction=await adjacent.getAttribute("data-run-nav");
+    await adjacent.click();
+    await page.waitForURL(u=>u.hash.includes(keyOf("acceptance")));
+    const back=direction==="timeline-next"?"prev":"next";
+    await visible(page.locator(`a[data-run-nav="timeline-${back}"][href^="${runHash}"]`));
+    await page.keyboard.press(back==="prev"?"k":"j");
+    await page.waitForURL(u=>u.hash.startsWith(runHash));
+    await page.keyboard.press("Escape");
+    await page.waitForURL(u=>u.hash==="#/fleet");
     await page.getByRole("button",{name:"All"}).click();
     await visible(page.locator(".session-table tbody tr").first().getByText("Done"));
     assert.equal(await page.locator(".session-table tbody tr").getByText("Done").count(),2);
@@ -308,7 +421,7 @@ async function checkGroupedProgramme(page,demo){
     await page.goto(url+"/#/versions");
     await visible(page.locator("tbody tr td:last-child").filter({hasText:"n/a"}).first());
     await page.setViewportSize({width:390,height:844});
-    for(const route of ["overview","graph","graph/acceptance","timeline","notes","replay","versions","roadmap","mission/acceptance","fleet","mem","history","log","metrics","doctor","todo/acceptance/verify","attempts","worker","session"]){
+    for(const route of ["live","overview","graph","graph/acceptance","timeline","notes","replay","versions","roadmap","mission/acceptance","fleet","mem","history","log","metrics","doctor","todo/acceptance/verify","attempts","worker","session"]){
       await page.goto(url+"/#/"+route);
       await visible(page.locator("main h1"));
       await page.waitForFunction(()=>!Object.values(insight.busy).some(Boolean));
@@ -325,7 +438,7 @@ async function checkGroupedProgramme(page,demo){
     const roles=start("swarm-console",["-listen","127.0.0.1:0","-daemon-socket",socket,"-identity-header","X-Console-Identity"],
       {env:{...process.env,SWARM_CONSOLE_ADMINS:"ops",SWARM_CONSOLE_CONTROL_STUB:""}});
     const [roleAddress]=await once(roles.stdout,"data");
-    await page.goto(String(roleAddress).trim()+"/p/demo/");
+    await page.goto(String(roleAddress).trim()+"/p/demo/#/overview");
     await visible(page.getByText("read-only",{exact:true}));
     await visible(page.locator('.gate-row strong').getByText("reviews",{exact:true}));
     await page.locator(".gate-row").filter({hasText:"reviews"}).first().click();
@@ -406,8 +519,54 @@ async function checkGroupedProgramme(page,demo){
     for(const ref of refs)assert.ok((await page.locator(".postit").innerText()).includes(ref));
     await page.goto(field+"replay");
     await visible(page.getByText("added "+noteTitle,{exact:true}));
-    await page.goto(root+"/p/demo/");
+    await page.setExtraHTTPHeaders({});
+    await page.reload();
+    await visible(page.locator("#tl-journal").getByText("added "+publicTitle,{exact:true}));
+    await page.setViewportSize({width:1060,height:480});
+    await page.locator('[data-tl="next"]').evaluate(el=>window.scrollBy(0,el.getBoundingClientRect().top-50));
+    const replayY=await page.evaluate(()=>window.scrollY);
+    assert.ok(replayY>0);
+    await page.getByRole("button",{name:"Previous step",exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.scrollY),replayY);
+    const firstStep=await page.locator("#tl-scrub").inputValue();
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(Number(await page.locator("#tl-scrub").inputValue()),Number(firstStep)-1);
+    assert.equal(await page.evaluate(()=>window.scrollY),replayY);
+    await page.locator("#tl-journal button").first().evaluate(el=>el.click());
+    assert.equal(await page.evaluate(()=>window.scrollY),replayY);
+    assert.ok(page.url().endsWith("/replay/1"));
+    await page.keyboard.press("Home");
+    const revisionZero=await page.locator("#tl-position").textContent();
+    await page.keyboard.press("j");
+    assert.notEqual((await page.locator("#tl-position").textContent()).split("Rev ").pop(),revisionZero.split("Rev ").pop());
+    assert.ok(page.url().endsWith("/replay/1"));
+    await page.keyboard.press("+");
+    assert.equal(await page.locator('[data-tl="speed"]').textContent(),"2×");
+    await page.keyboard.press("?");
+    await visible(page.getByRole("dialog").getByText("Fit graph",{exact:true}));
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(()=>window.scrollY),replayY);
+    await page.keyboard.press("Space");
+    await page.waitForFunction(()=>Number(document.getElementById("tl-scrub").value)>1);
+    await page.keyboard.press("Space");
+    assert.equal(await page.locator('[data-tl="play"]').textContent(),"Play");
+    await page.keyboard.press("End");
+    await page.locator(".replay-node.visible").first().evaluate(el=>el.dispatchEvent(new MouseEvent("click",{bubbles:true})));
+    assert.equal(await page.evaluate(()=>window.scrollY),replayY);
+    await page.keyboard.press("End");
+    await page.setViewportSize({width:1360,height:900});
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.screenshot({path:shot("desktop-replay"),animations:"disabled"});
+    await page.setViewportSize({width:390,height:844});
+    await page.setExtraHTTPHeaders({"X-Console-Identity":"ops"});
+    await page.goto(root+"/p/demo/"+runHash);
+    await visible(page.getByRole("button",{name:"Step project"}));
+    page.once("dialog",dialog=>dialog.accept("Checked the run output"));
+    await page.getByRole("button",{name:"Approve · check/report",exact:true}).click();
+    await retry(async()=>(await current()).find(m=>m.id==="compatibility").actions[1].status==="succeeded");
     await page.getByRole("button",{name:"Resume project"}).click();
+    await retry(async()=>(await pilot()).mode==="running");
+    await page.goto(root+"/p/demo/#/overview");
     await retry(async()=>(await pilot()).mode==="running");
     await page.getByRole("button",{name:"Pause project"}).click();
     await retry(async()=>(await pilot()).mode==="paused");

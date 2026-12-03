@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,8 +22,10 @@ import (
 	"github.com/gnosh-ai/gnosh/internal/agent"
 	"github.com/gnosh-ai/gnosh/internal/cli"
 	"github.com/gnosh-ai/gnosh/internal/core"
+	"github.com/gnosh-ai/gnosh/internal/diff"
 	"github.com/gnosh-ai/gnosh/internal/hooks"
 	"github.com/gnosh-ai/gnosh/internal/prompt"
+	"github.com/gnosh-ai/gnosh/internal/tools/shelltool"
 )
 
 // printer is the front end of a run that nobody attends (`gnosh -p`): it
@@ -46,10 +49,12 @@ import (
 // scripts and jq filters written for it keep working; the first line says
 // gnosh_version, since gnosh is not Claude Code.
 type printer struct {
-	p       *program
-	inv     cli.Invocation
-	format  string
-	verbose bool
+	p          *program
+	inv        cli.Invocation
+	format     string
+	verbose    bool
+	runDetail  bool
+	lastMemory [sha256.Size]byte
 	// retrySaid is the failure whose retries standard error was last told
 	// of: the next tries of the same failure go unsaid without --verbose
 	// (a model server down said the same paragraph every 15 seconds).
@@ -122,11 +127,12 @@ type printer struct {
 func newPrinter(p *program, inv cli.Invocation) *printer {
 	return &printer{
 		p: p, inv: inv,
-		format:  inv.OutputFormat,
-		verbose: inv.Verbose,
-		live:    p.o.StdoutIsTerminal,
-		results: make(chan agent.TurnResult, 64),
-		noArgs:  p.noLogTools(),
+		format:    inv.OutputFormat,
+		verbose:   inv.Verbose,
+		runDetail: inv.OutputFormat == cli.FormatStreamJSON && p.getenv("SWARM_GNOSH_RUN_DETAIL") == "1",
+		live:      p.o.StdoutIsTerminal,
+		results:   make(chan agent.TurnResult, 64),
+		noArgs:    p.noLogTools(),
 	}
 }
 
@@ -510,6 +516,23 @@ func (f *printer) Event(ev any) {
 			default:
 			}
 		}
+	case *shelltool.Ended:
+		if f.runDetail {
+			name := shelltool.BashName
+			if ev.Monitor {
+				name = shelltool.MonitorName
+			}
+			f.line(map[string]any{"type": "shell_end", "session_id": f.sessionID(), "timestamp": ev.Started.Add(ev.Duration), "tool_use_id": ev.CallID, "agent_id": ev.Owner,
+				"name": name, "text": ev.Tail, "tool_use_result": ev.Receipt})
+		}
+	case *agent.PromptEvent:
+		if f.runDetail {
+			f.init()
+			f.line(map[string]any{"type": "prompt", "session_id": f.sessionID(), "agent_id": ev.Agent, "timestamp": ev.Time, "text": ev.Prompt.Text, "parts": ev.Parts, "attachments": ev.Prompt.Attachments})
+			if ev.Agent == "" {
+				f.runMemory(false)
+			}
+		}
 	case *agent.RequestEvent:
 		if ev.Purpose == "main" && ev.Agent == "" {
 			f.sm.model, f.sm.sent = ev.Model, ev.Time
@@ -540,6 +563,9 @@ func (f *printer) Event(ev any) {
 			f.endReply()
 			f.partialWhole(ev.Message)
 		}
+		if f.runDetail && ev.Agent == "" {
+			f.runMemory(false)
+		}
 		f.replyLines(ev)
 		if ev.Agent == "" {
 			f.partialEnd(ev.StopReason, ev.Usage)
@@ -565,7 +591,7 @@ func (f *printer) Event(ev any) {
 			f.stderr("%s", ev.Message)
 		}
 		f.retrySaid = said
-		f.line(retryLine{Type: "system", Subtype: "api_retry", UUID: newUUID(), SessionID: f.sessionID(),
+		f.line(retryLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "api_retry", UUID: newUUID(), SessionID: f.sessionID(),
 			Attempt: ev.Attempt, RetryDelayMS: ev.Wait.Milliseconds(), ErrorStatus: statusOrNil(ev.Status), Error: string(ev.Kind)})
 	case *agent.ToolEndEvent:
 		f.toolLine(ev)
@@ -602,7 +628,7 @@ func (f *printer) Event(ev any) {
 			}
 		}
 		if ev.Denied {
-			f.line(deniedLine{Type: "system", Subtype: "permission_denied", UUID: newUUID(), SessionID: f.sessionID(),
+			f.line(deniedLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "permission_denied", UUID: newUUID(), SessionID: f.sessionID(),
 				ToolName: ev.Name, ToolUseID: ev.CallID, Message: core.TextOf(ev.Result.Content)})
 		}
 	case *agent.NoticeEvent:
@@ -612,7 +638,7 @@ func (f *printer) Event(ev any) {
 			level = "warning"
 		}
 		if f.started {
-			f.line(infoLine{Type: "system", Subtype: "informational", UUID: newUUID(), SessionID: f.sessionID(), Content: ev.Text, Level: level})
+			f.line(infoLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "informational", UUID: newUUID(), SessionID: f.sessionID(), Content: ev.Text, Level: level})
 		}
 	case *agent.DriverEvent:
 		if ev.Action == agent.Continue {
@@ -626,13 +652,13 @@ func (f *printer) Event(ev any) {
 		switch {
 		case ev.Phase == "start":
 			f.stderr("the conversation is being summarized to make room (%s).", ev.Trigger)
-			f.line(statusLine{Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID(), Status: ptr("compacting")})
+			f.line(statusLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID(), Status: ptr("compacting")})
 		case ev.Err == nil:
-			f.line(compactLine{Type: "system", Subtype: "compact_boundary", UUID: newUUID(), SessionID: f.sessionID(),
+			f.line(compactLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "compact_boundary", UUID: newUUID(), SessionID: f.sessionID(),
 				Metadata: compactMeta{Trigger: ev.Trigger, PreTokens: ev.PreTokens}})
-			f.line(statusLine{Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID()})
+			f.line(statusLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID()})
 		default:
-			f.line(statusLine{Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID()})
+			f.line(statusLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "status", UUID: newUUID(), SessionID: f.sessionID()})
 		}
 	case *HookEvent:
 		for _, r := range ev.Records {
@@ -790,6 +816,7 @@ func (f *printer) endReply() {
 // Claude Code documents them.
 
 type initLine struct {
+	Timestamp      time.Time         `json:"timestamp,omitzero"`
 	Type           string            `json:"type"`
 	Subtype        string            `json:"subtype"`
 	UUID           string            `json:"uuid"`
@@ -830,6 +857,7 @@ type apiMessage struct {
 }
 
 type assistantLine struct {
+	Timestamp       time.Time  `json:"timestamp,omitzero"`
 	Type            string     `json:"type"`
 	UUID            string     `json:"uuid"`
 	SessionID       string     `json:"session_id"`
@@ -881,6 +909,8 @@ type userMessage struct {
 }
 
 type userLine struct {
+	Timestamp       time.Time      `json:"timestamp,omitzero"`
+	Diff            string         `json:"diff,omitempty"`
 	Type            string         `json:"type"`
 	UUID            string         `json:"uuid"`
 	SessionID       string         `json:"session_id"`
@@ -891,12 +921,13 @@ type userLine struct {
 }
 
 type infoLine struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	UUID      string `json:"uuid"`
-	SessionID string `json:"session_id"`
-	Content   string `json:"content"`
-	Level     string `json:"level"`
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
+	UUID      string    `json:"uuid"`
+	SessionID string    `json:"session_id"`
+	Content   string    `json:"content"`
+	Level     string    `json:"level"`
 }
 
 // HookLifeEvent is a hook's start or end, for stream-json's hook_started
@@ -908,24 +939,25 @@ type HookLifeEvent struct {
 // hookLine is a system line of a hook's: hook_started, or hook_response
 // with what it wrote and how it ended.
 type hookLine struct {
-	Type      string  `json:"type"`
-	Subtype   string  `json:"subtype"`
-	UUID      string  `json:"uuid"`
-	SessionID string  `json:"session_id"`
-	HookID    string  `json:"hook_id"`
-	HookName  string  `json:"hook_name"`
-	HookEvent string  `json:"hook_event"`
-	Output    *string `json:"output,omitempty"`
-	Stdout    *string `json:"stdout,omitempty"`
-	Stderr    *string `json:"stderr,omitempty"`
-	ExitCode  *int    `json:"exit_code,omitempty"`
-	Outcome   string  `json:"outcome,omitempty"`
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
+	UUID      string    `json:"uuid"`
+	SessionID string    `json:"session_id"`
+	HookID    string    `json:"hook_id"`
+	HookName  string    `json:"hook_name"`
+	HookEvent string    `json:"hook_event"`
+	Output    *string   `json:"output,omitempty"`
+	Stdout    *string   `json:"stdout,omitempty"`
+	Stderr    *string   `json:"stderr,omitempty"`
+	ExitCode  *int      `json:"exit_code,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
 }
 
 // hookLineOf is the line for a hook's start or end.
 func hookLineOf(f *printer, life hooks.Life) hookLine {
 	f.init()
-	l := hookLine{Type: "system", Subtype: "hook_started", UUID: newUUID(), SessionID: f.sessionID(),
+	l := hookLine{Timestamp: f.detailTime(f.p.now()), Type: "system", Subtype: "hook_started", UUID: newUUID(), SessionID: f.sessionID(),
 		HookID: life.ID, HookName: life.Name, HookEvent: string(life.Event)}
 	if life.Ended {
 		out := life.Stdout + life.Stderr
@@ -938,33 +970,36 @@ func hookLineOf(f *printer, life hooks.Life) hookLine {
 }
 
 type retryLine struct {
-	Type         string `json:"type"`
-	Subtype      string `json:"subtype"`
-	UUID         string `json:"uuid"`
-	SessionID    string `json:"session_id"`
-	Attempt      int    `json:"attempt"`
-	MaxRetries   int    `json:"max_retries"`
-	RetryDelayMS int64  `json:"retry_delay_ms"`
-	ErrorStatus  *int   `json:"error_status"`
-	Error        string `json:"error"`
+	Timestamp    time.Time `json:"timestamp,omitzero"`
+	Type         string    `json:"type"`
+	Subtype      string    `json:"subtype"`
+	UUID         string    `json:"uuid"`
+	SessionID    string    `json:"session_id"`
+	Attempt      int       `json:"attempt"`
+	MaxRetries   int       `json:"max_retries"`
+	RetryDelayMS int64     `json:"retry_delay_ms"`
+	ErrorStatus  *int      `json:"error_status"`
+	Error        string    `json:"error"`
 }
 
 type deniedLine struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	UUID      string `json:"uuid"`
-	SessionID string `json:"session_id"`
-	ToolName  string `json:"tool_name"`
-	ToolUseID string `json:"tool_use_id"`
-	Message   string `json:"message"`
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
+	UUID      string    `json:"uuid"`
+	SessionID string    `json:"session_id"`
+	ToolName  string    `json:"tool_name"`
+	ToolUseID string    `json:"tool_use_id"`
+	Message   string    `json:"message"`
 }
 
 type statusLine struct {
-	Type      string  `json:"type"`
-	Subtype   string  `json:"subtype"`
-	UUID      string  `json:"uuid"`
-	SessionID string  `json:"session_id"`
-	Status    *string `json:"status"`
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
+	UUID      string    `json:"uuid"`
+	SessionID string    `json:"session_id"`
+	Status    *string   `json:"status"`
 }
 
 type compactMeta struct {
@@ -973,6 +1008,7 @@ type compactMeta struct {
 }
 
 type compactLine struct {
+	Timestamp time.Time   `json:"timestamp,omitzero"`
 	Type      string      `json:"type"`
 	Subtype   string      `json:"subtype"`
 	UUID      string      `json:"uuid"`
@@ -1001,6 +1037,7 @@ type denial struct {
 // last line of stream-json. A run that succeeded carries result; one that
 // did not carries errors instead.
 type resultObject struct {
+	Timestamp         time.Time             `json:"timestamp,omitzero"`
 	Type              string                `json:"type"`
 	Subtype           string                `json:"subtype"`
 	UUID              string                `json:"uuid"`
@@ -1055,6 +1092,9 @@ func (f *printer) line(v any) {
 // encode writes v as one line of JSON, with the characters of code left
 // as they are.
 func (f *printer) encode(v any) {
+	if obj, ok := v.(resultObject); ok && f.runDetail && f.format == cli.FormatStreamJSON {
+		f.runMemory(obj.Type == "result")
+	}
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -1078,7 +1118,12 @@ func (f *printer) init() {
 	for _, sk := range info.Skills {
 		skills = append(skills, sk.Name)
 	}
-	f.encode(initLine{
+	if f.runDetail {
+		if c, ok := f.c.(*controls); ok {
+			f.line(map[string]any{"type": "system", "subtype": "prompt", "session_id": info.ID, "timestamp": f.p.now(), "text": strings.Join(c.cur().systemNow(), "\n\n")})
+		}
+	}
+	f.encode(initLine{Timestamp: f.detailTime(f.p.now()),
 		Type: "system", Subtype: "init", UUID: newUUID(), SessionID: info.ID,
 		Cwd: info.Cwd, Model: info.Model,
 		Tools:          append([]string{}, info.Tools...),
@@ -1130,16 +1175,16 @@ func (f *printer) replyLines(ev *agent.ReplyEvent) {
 		var block any
 		switch b.Type {
 		case core.BlockText:
-			if ev.Agent != "" {
+			if ev.Agent != "" && !f.runDetail {
 				continue // a sub-agent's words are not part of the stream
 			}
 			text := b.Text
-			if ev.Marker != "" {
+			if ev.Marker != "" && !f.runDetail {
 				text = strings.TrimSpace(strings.Replace(text, ev.Marker, "", 1))
 			}
 			block = textBlock{Type: "text", Text: text}
 		case core.BlockThinking:
-			if ev.Agent != "" || b.Text == "" {
+			if ev.Agent != "" && !f.runDetail || b.Text == "" {
 				continue
 			}
 			block = thinkingBlock{Type: "thinking", Thinking: b.Text, Signature: b.Signature}
@@ -1152,7 +1197,7 @@ func (f *printer) replyLines(ev *agent.ReplyEvent) {
 		default:
 			continue
 		}
-		f.encode(assistantLine{
+		f.encode(assistantLine{Timestamp: f.detailTime(ev.Time),
 			Type: "assistant", UUID: newUUID(), SessionID: f.sessionID(), ParentToolUseID: parent(&ev.Meta),
 			Message: apiMessage{
 				ID: id, Type: "message", Role: "assistant", Model: ev.Model,
@@ -1191,7 +1236,11 @@ func (f *printer) toolLine(ev *agent.ToolEndEvent) {
 		}
 		content = blocks
 	}
-	f.encode(userLine{
+	var patch string
+	if d := ev.Result.Display; f.runDetail && d != nil && d.Kind == "diff" {
+		patch = diff.Unified(d.Before, d.After, diff.UnifiedOptions{OldName: d.Path, NewName: d.Path})
+	}
+	f.encode(userLine{Timestamp: f.detailTime(ev.Time), Diff: patch,
 		Type: "user", UUID: newUUID(), SessionID: f.sessionID(), ParentToolUseID: parent(&ev.Meta),
 		Message: userMessage{Role: "user", Content: []any{
 			toolResultBlock{Type: "tool_result", ToolUseID: ev.CallID, Content: content, IsError: ev.Result.IsError},
@@ -1204,7 +1253,7 @@ func (f *printer) toolLine(ev *agent.ToolEndEvent) {
 // result builds the result object of a run from how its last turn ended.
 func (f *printer) result(c Controls, res agent.TurnResult) resultObject {
 	info := c.Info()
-	obj := resultObject{
+	obj := resultObject{Timestamp: f.detailTime(f.p.now()),
 		Type: "result", UUID: newUUID(), SessionID: info.ID,
 		StopReason:        stopWord(res.StopReason),
 		NumTurns:          res.Rounds,
@@ -1298,7 +1347,7 @@ func (f *printer) report(c Controls, res agent.TurnResult) int {
 		f.encode(obj)
 	case f.format == cli.FormatStreamJSON:
 		f.init()
-		if !f.resultsOut {
+		if !f.resultsOut || f.runDetail {
 			f.encode(obj)
 		}
 	case f.inv.JSONSchema != "":

@@ -13,10 +13,15 @@
 </head>
 <body>
   <a class="skip" href="#main" onclick="document.getElementById('main').focus();return false">Skip to content</a>
-  <header class="mast"><div class="mast-inner">
-    <a class="wordmark" href="#/overview" aria-label="Swarm home"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#9cebc7"/><path d="m4 18 7-12h7l-7 12zm9 7 8-14h7l-8 14z" fill="#18312c"/></svg>Swarm</a>
-    <select hidden id="project-select" class="project-select" aria-label="Project"></select>
+  <button type="button" class="nav-shade" aria-label="Close navigation" tabindex="-1" hidden></button>
+  <aside id="sidebar" aria-label="Workspace navigation">
+    <div class="side-brand"><a class="wordmark" href="#/live" aria-label="Swarm home"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#9cebc7"/><path d="m4 18 7-12h7l-7 12zm9 7 8-14h7l-8 14z" fill="#18312c"/></svg><span>Swarm</span></a><button id="nav-size" class="mast-tool" aria-controls="sidebar"></button></div>
+    <label class="project-slot"><span class="project-icon" aria-hidden="true">▦</span><select id="project-select" class="project-select" aria-label="Project" disabled><option>Demo project</option></select></label>
     <nav id="nav" aria-label="Main navigation"></nav>
+  </aside>
+  <header class="mast"><div class="mast-inner">
+    <button id="nav-open" class="mast-tool" aria-expanded="false" aria-controls="sidebar" aria-label="Open navigation">☰</button>
+    <span id="section-name">Live</span>
     <div class="mast-tools"><span id="link-state" class="link-state" role="status">Connecting…</span><button id="theme-toggle" class="mast-tool" aria-label="Toggle theme"></button><button id="help-toggle" class="mast-tool" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button></div>
   </div></header>
   <main id="main" tabindex="-1"></main>

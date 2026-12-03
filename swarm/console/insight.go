@@ -195,7 +195,24 @@ func publicNote(n *swarm.GraphNode) {
 }
 
 func viewerNotes(path string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(path, "/v1/runs/") {
+		return viewerRun(body)
+	}
 	switch path {
+	case "/v1/live":
+		var window swarm.LiveWindow
+		if err := json.Unmarshal(body, &window); err != nil {
+			return nil, err
+		}
+		for i := range window.Runs {
+			r := &window.Runs[i]
+			r.Worker = publicNoteText(r.Worker)
+			r.CurrentTool = publicNoteText(r.CurrentTool)
+			for j := range r.Turns {
+				r.Turns[j].Text = publicRunValue(r.Turns[j].Text).(string)
+			}
+		}
+		return json.Marshal(window)
 	case "/v1/notes":
 		var v struct {
 			Head  uint64            `json:"head"`
@@ -296,6 +313,8 @@ func insightProjectRoutes(mux *http.ServeMux, cfg Config, base string, client *h
 	mux.HandleFunc("GET "+base+"/mem", proxy(fixed("/v1/mem")))
 	mux.HandleFunc("GET "+base+"/mem/{id}", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) }))
 	mux.HandleFunc("GET "+base+"/mem/{id}/stack", proxy(func(r *http.Request) string { return "/v1/mem/" + url.PathEscape(r.PathValue("id")) + "/stack" }, "session", "rev"))
+	mux.HandleFunc("GET "+base+"/runs/{key}", proxy(func(r *http.Request) string { return "/v1/runs/" + url.PathEscape(r.PathValue("key")) }))
+	mux.HandleFunc("GET "+base+"/live", proxy(fixed("/v1/live")))
 	mux.HandleFunc("GET "+base+"/attempts", proxy(fixed("/v1/attempts"), "mission", "action", "session", "worker", "build", "model", "limit"))
 	mux.HandleFunc("GET "+base+"/exec/{id}/{action...}", proxy(func(r *http.Request) string {
 		parts := strings.Split(r.PathValue("action"), "/")

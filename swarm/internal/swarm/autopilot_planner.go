@@ -2,11 +2,14 @@ package swarm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 )
 
 func (s *Store) submitGoal(g autopilot.Goal) (GraphNode, error) {
@@ -164,11 +167,35 @@ func (s *Scheduler) drivePlanner(ctx context.Context, item scheduled) (Report, e
 		return Report{}, err
 	}
 	report := Report{Key: req.Key, ID: "planner-" + req.Key, Status: Succeeded, Text: "Planned mission " + req.Requirement.Mission + "."}
+	dir := filepath.Join(s.Store.Control(item.mission), req.Key)
+	trace, err := runlog.Load(dir)
+	if err != nil {
+		return Report{}, err
+	}
+	if trace == nil {
+		trace = &runlog.Trace{Source: "planner"}
+		payload, err := json.Marshal(req)
+		if err != nil {
+			return Report{}, err
+		}
+		trace.Add(runlog.Event{At: s.Store.now().UTC(), Kind: "prompt", Text: item.action.Prompt, Meta: string(payload)})
+		if err := trace.Save(dir); err != nil {
+			return Report{}, err
+		}
+	}
+	finish := func() (Report, error) {
+		text := report.Text
+		if report.Error != "" {
+			text = report.Error
+		}
+		trace.Add(runlog.Event{At: s.Store.now().UTC(), Kind: "report", Text: text, Error: report.Status == Failed})
+		return report, trace.Save(dir)
+	}
 	if existing.ID != "" {
 		if existing.CausedBy != nil && existing.CausedBy.Node == autopilot.Attempt(req.Key) {
 			report.Usage = existing.PlannerUsage
 		}
-		return report, nil
+		return finish()
 	}
 	driver := s.Planner
 	if driver == nil {
@@ -176,6 +203,14 @@ func (s *Scheduler) drivePlanner(ctx context.Context, item scheduled) (Report, e
 	}
 	proposal, err := driver(ctx, req)
 	if err == nil {
+		payload, marshalErr := json.Marshal(proposal)
+		if marshalErr != nil {
+			return Report{}, marshalErr
+		}
+		trace.Add(runlog.Event{At: s.Store.now().UTC(), Kind: "proposal", Text: string(payload)})
+		if err := trace.Save(dir); err != nil {
+			return Report{}, err
+		}
 		if proposal.Usage != nil && proposal.Usage.Valid() && proposal.Key == req.Key {
 			report.Usage = proposal.Usage
 		}
@@ -184,7 +219,7 @@ func (s *Scheduler) drivePlanner(ctx context.Context, item scheduled) (Report, e
 	if err != nil {
 		report.Status, report.Error, report.Text = Failed, err.Error(), ""
 	}
-	return report, nil
+	return finish()
 }
 
 func (s *Store) planRequest(item scheduled) (autopilot.PlanRequest, Mission, error) {

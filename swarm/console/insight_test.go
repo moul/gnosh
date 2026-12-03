@@ -188,3 +188,62 @@ func TestInsightRoutesWithoutDaemon(t *testing.T) {
 		t.Errorf("POST: %d", rec.Code)
 	}
 }
+
+func TestRunProxyRoles(t *testing.T) {
+	dir, err := os.MkdirTemp("", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ref = "group/repo#17"
+	body := map[string]any{
+		"project": "sample", "prompt": ref, "retry": true,
+		"attempt": map[string]any{"action": "nested/work", "output": map[string]any{"stdout": ref}},
+		"trace": map[string]any{"events": []any{map[string]any{"args": "  {\"author\":\"private-field\",\"value\":\"" + ref + "\"}", "diff": ref, "meta": `{"by":"private-field…`}},
+			"memory": map[string]any{"text": `{"stack":[{"by":"private-field"}]}`}},
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/p/sample/live" {
+			json.NewEncoder(w).Encode(map[string]any{"runs": []any{map[string]any{"run_key": "key", "action": "nested/work", "turns": []any{map[string]string{"kind": "assistant", "text": ref}, map[string]string{"kind": "result", "text": `{"by":"private-field"}`}}}}})
+			return
+		}
+		if r.URL.Path != "/v1/p/sample/runs/key" {
+			t.Errorf("wrong scope %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(body)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	h, err := Handler(Config{LoopbackOnly: true, DaemonSocket: sock, IdentityHeader: identityHeader, Admins: "ops"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id    string
+		admin bool
+	}{{"", false}, {"reader", false}, {"ops", true}} {
+		live := roleRequest(h, "GET", "/console/v1/p/sample/live", "", tc.id)
+		preview := live.Body.String()
+		if live.Code != 200 || !strings.Contains(preview, "nested/work") || strings.Contains(preview, ref) != tc.admin || strings.Contains(preview, "private-field") != tc.admin {
+			t.Errorf("role %q live preview %d %s", tc.id, live.Code, preview)
+		}
+		rec := roleRequest(h, "GET", "/console/v1/p/sample/runs/key", "", tc.id)
+		got := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(got, "nested/work") {
+			t.Fatalf("route or identity lost: %s", got)
+		}
+		for _, raw := range []string{ref, "private-field", `"retry"`} {
+			if strings.Contains(got, raw) != tc.admin {
+				t.Errorf("role %q leak or missing admin data %q", tc.id, raw)
+			}
+		}
+		if !tc.admin && strings.Count(got, "[ref]") != 4 {
+			t.Error(got)
+		}
+	}
+}

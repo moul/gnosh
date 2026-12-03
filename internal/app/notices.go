@@ -23,6 +23,9 @@ func (l *live) backgroundEnded(e shelltool.Ended) {
 	if a == nil || l.closing.Load() || l.bgUntold.Load() {
 		return
 	}
+	if e.Receipt != nil {
+		l.deliver(&e)
+	}
 	l.noteBackground()
 	end := prompt.BackgroundEnd{
 		ID:      e.ID,

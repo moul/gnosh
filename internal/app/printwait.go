@@ -197,7 +197,13 @@ func (f *printer) emitResult(c Controls, res agent.TurnResult) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.init()
-	f.encode(f.result(c, res))
+	obj := f.result(c, res)
+	if f.runDetail {
+		// A background command can wake a second turn. The driver also
+		// needs the single terminal result after all such turns settle.
+		obj.Type = "turn_result"
+	}
+	f.encode(obj)
 	f.rounds = 0
 }
 

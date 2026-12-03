@@ -23,7 +23,7 @@ import (
 var assets embed.FS
 
 // scriptFiles are joined in this order into the page's one inline script.
-var scriptFiles = []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "charts.js", "insight.js", "graphs.js", "work.js", "explorer.js", "overview.js", "exec.js", "project.js", "client.js"}
+var scriptFiles = []string{"model.js", "views.js", "roadmap.js", "mission.js", "fleet.js", "charts.js", "insight.js", "graphs.js", "work.js", "explorer.js", "overview.js", "exec.js", "run.js", "project.js", "live.js", "client.js"}
 
 func page(f *scenario) (string, error) {
 	read := func(name string) ([]byte, error) { return assets.ReadFile("assets/" + name) }
@@ -43,7 +43,7 @@ func page(f *scenario) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"graphs.css", "views.css", "project.css", "workspace.css"} {
+	for _, name := range []string{"graphs.css", "views.css", "project.css", "workspace.css", "monitor.css"} {
 		part, err := read(name)
 		if err != nil {
 			return "", err
@@ -142,9 +142,10 @@ func Handler(cfg Config) (http.Handler, error) {
 	}
 	cfg.Log.Logf(logring.Info, "console", "", "", "", "console ready, source %s", source)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /console/v1/feed", feedHandler(source, read))
-	mux.HandleFunc("GET /console/v1/p/{project}/feed", feedHandler(source, read))
 	access := newAccessPolicy(cfg)
+	feed := feedHandler(source, read, access)
+	mux.HandleFunc("GET /console/v1/feed", feed)
+	mux.HandleFunc("GET /console/v1/p/{project}/feed", feed)
 	mux.HandleFunc("GET /api/whoami", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(access.resolve(r))

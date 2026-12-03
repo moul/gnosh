@@ -151,8 +151,10 @@ function originLabel(cause){
   return `Caused by ${cause.node} · rev ${cause.event}`;
 }
 function originLink(cause,current){
-  if(cause&&String(cause.event)===current)return `<small class="origin-link">${esc(originLabel(cause))}</small>`;
-  return cause?`<div class="origin-link">${outlineLink(hash("timeline",String(cause.event)),originLabel(cause))}</div>`:"";
+  if(!cause)return "";
+  const link=String(cause.event)===current?esc(originLabel(cause)):outlineLink(hash("timeline",String(cause.event)),originLabel(cause));
+  const run=cause.node.startsWith("attempt/")?outlineLink(hash("run",cause.node.slice(8)),"Open run"):"";
+  return `<div class="origin-link">${link}${run}</div>`;
 }
 function eventFacts(e){
   const w=workIndex(),m=model.missions.get(e.mission);
@@ -177,7 +179,7 @@ function eventFacts(e){
     (e.from&&e.to?`${e.worker?e.worker+" · ":""}${e.from} → ${e.to}${e.outcome?" · "+e.outcome:""}`:null)||
     (e.kind==="mission.created"?`${count(e.actions?.length||0,"todo")} submitted to the scheduler.`:null)||
     (e.kind==="run.log"?m?.brief:"")||run?.prompt||node?.why||"No reason recorded.";
-  return {key:String(e.rev||e.seq),at:e.at,kind:eventKind[e.kind]||e.kind,title,why,cause:e.caused_by,href,mission:e.mission};
+  return {run:e.run_key||run?.id||(e.caused_by?.node.startsWith("attempt/")?e.caused_by.node.slice(8):""),key:String(e.rev||e.seq),at:e.at,kind:eventKind[e.kind]||e.kind,title,why,cause:e.caused_by,href,mission:e.mission};
 }
 function workEvents(){
   return model.source==="daemon"?mxJournal.entries:model.events;

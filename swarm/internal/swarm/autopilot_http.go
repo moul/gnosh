@@ -53,6 +53,13 @@ func UnixAPI(s *Store, wake func(), in *Insight) http.Handler {
 		chain, err := s.chain(r.PathValue("node"))
 		reply(w, 200, chain, err)
 	})
+	mux.HandleFunc("POST /v1/runs/{key}/retry", func(w http.ResponseWriter, r *http.Request) {
+		m, err := s.retryRun(r.PathValue("key"))
+		if err == nil && wake != nil {
+			wake()
+		}
+		reply(w, 200, m, err)
+	})
 	for path, verb := range map[string]string{"gate/approve": "approve", "gate/reject": "reject", "human/done": "done"} {
 		mux.HandleFunc("POST /v1/"+path+"/{node...}", func(w http.ResponseWriter, r *http.Request) {
 			var body struct {
