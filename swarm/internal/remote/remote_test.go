@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -22,6 +24,12 @@ func (f *fakeEngine) Call(_ context.Context, verb string, job swarm.Job) (swarm.
 	f.mu.Lock()
 	f.jobs = append(f.jobs, job)
 	f.mu.Unlock()
+	if dir := filepath.Join(job.Control, job.Key); filepath.IsAbs(dir) {
+		t := &runlog.Trace{Source: "fake"}
+		t.Add(runlog.Event{Kind: "memory", Text: verb})
+		_ = os.MkdirAll(dir, 0o700)
+		_ = t.Save(dir)
+	}
 	return swarm.Report{Key: job.Key, ID: "s-" + job.Key, Status: swarm.Running, Text: verb}, nil
 }
 
@@ -98,7 +106,8 @@ func TestRoundTrip(t *testing.T) {
 	for h.Idle(nil) != "w-b" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	job := swarm.Job{Key: "k1", Mission: "m1", Action: "a1", Project: "/elsewhere/projects/ws1", Control: "/elsewhere/control/m1", Worker: "w-b"}
+	hubControl := filepath.Join(t.TempDir(), "control", "m1")
+	job := swarm.Job{Key: "k1", Mission: "m1", Action: "a1", Project: "/elsewhere/projects/ws1", Control: hubControl, Worker: "w-b"}
 	call, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	rep, err := h.Call(call, "ensure", job)
@@ -107,6 +116,9 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if rep.ID != "s-k1" || rep.Text != "ensure" {
 		t.Fatalf("report %+v", rep)
+	}
+	if tr, err := runlog.Load(filepath.Join(hubControl, "k1")); err != nil || tr == nil || tr.Source != "fake" {
+		t.Fatalf("trace not stored on the hub side: %+v %v", tr, err)
 	}
 	got := eng.jobs[0]
 	if got.Project != filepath.Join(root, "projects", "ws1") || got.Control != filepath.Join(root, "control", "m1") {

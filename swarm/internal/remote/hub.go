@@ -20,12 +20,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -49,6 +51,10 @@ type Reply struct {
 	ID     uint64       `json:"id"`
 	Report swarm.Report `json:"report"`
 	Error  string       `json:"error,omitempty"`
+	// Trace is the run's captured conversation as the worker's driver wrote
+	// it; the hub stores it where a local driver would have, so the run page
+	// reads a remote run like a local one.
+	Trace *runlog.Trace `json:"trace,omitempty"`
 }
 
 type result struct {
@@ -325,7 +331,7 @@ func (h *Hub) poll(rw http.ResponseWriter, r *http.Request) {
 func (h *Hub) reply(rw http.ResponseWriter, r *http.Request) {
 	w := h.auth(r)
 	var rep Reply
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&rep); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rep); err != nil {
 		http.Error(rw, "bad reply", http.StatusBadRequest)
 		return
 	}
@@ -345,6 +351,13 @@ func (h *Hub) reply(rw http.ResponseWriter, r *http.Request) {
 		// The caller gave up; ensure is idempotent and the next poll asks again.
 		rw.WriteHeader(http.StatusGone)
 		return
+	}
+	if rep.Trace != nil && filepath.IsAbs(p.req.Job.Control) && p.req.Job.Key != "" {
+		// The directory comes from the hub's own request, never from the worker.
+		dir := filepath.Join(p.req.Job.Control, p.req.Job.Key)
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			_ = rep.Trace.Save(dir)
+		}
 	}
 	res := result{report: rep.Report}
 	if rep.Error != "" {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gnosh-ai/gnosh/swarm/internal/runlog"
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
@@ -111,6 +112,9 @@ func (c *Client) Once(ctx context.Context) (bool, error) {
 		cancel()
 		if err != nil {
 			rep.Error = err.Error()
+		}
+		if t, terr := runlog.Load(filepath.Join(job.Control, job.Key)); terr == nil && t != nil {
+			rep.Trace = t
 		}
 	}
 	if len(rep.Error) > 4096 {
