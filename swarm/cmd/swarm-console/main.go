@@ -58,7 +58,7 @@ func run() error {
 	seedDemo := flag.Bool("seed-demo", false, "with -data: on an empty store, write a week of history and submit the English \"v2.0 launch\" programme, played by the built-in simulator and a scripted director")
 	demoSpeed := flag.Float64("demo-speed", 1, "with -seed-demo: divide every scripted duration by this factor")
 	demoSeed := flag.Int64("demo-seed", 2026, "with -seed-demo: seed of the synthetic history")
-	workerTokens := flag.String("worker-tokens", "", "with -data: file of \"name sha256:<hex>\" lines; enables remote workers under "+workerPrefix+" and the project driver \"remote\"")
+	workerTokens := flag.String("worker-tokens", os.Getenv("SWARM_CONSOLE_WORKER_TOKENS"), "with -data: file (defaults to SWARM_CONSOLE_WORKER_TOKENS) of \"name sha256:<hex>\" lines; enables remote workers under "+workerPrefix+" and the project driver \"remote\"")
 	flag.Parse()
 	workersSet := false
 	flag.Visit(func(f *flag.Flag) { workersSet = workersSet || f.Name == "workers" })
