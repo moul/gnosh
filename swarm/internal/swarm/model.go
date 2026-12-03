@@ -26,10 +26,15 @@ const (
 	Pending   = "pending"
 	Starting  = "starting"
 	Running   = "running"
+	Waiting   = "waiting" // open engine session awaiting input
 	Succeeded = "succeeded"
 	Failed    = "failed"
 	Blocked   = "blocked"
 )
+
+func activeAttempt(status string) bool {
+	return status == Starting || status == Running || status == Waiting
+}
 
 type Definition struct {
 	Project string         `json:"project,omitempty"`
@@ -191,7 +196,7 @@ func (m Mission) status() string {
 		switch a.Status {
 		case Failed, Blocked:
 			bad = true
-		case Starting, Running:
+		case Starting, Running, Waiting:
 			active = true
 		case Pending:
 			pending = true

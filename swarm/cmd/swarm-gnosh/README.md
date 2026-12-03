@@ -5,7 +5,7 @@
 answers with one JSON report on stdout. `ensure` prepares the mission checkout
 and starts (or, when a launch was already recorded, finds) a session named
 `swarm-<key>`; `inspect` matches that session by name and working directory and
-reports its state — `working`/`blocked` as running, `failed`/`stopped` as failed
+reports `working` as running, `blocked` as waiting for input, and `failed`/`stopped` as failed
 (`stopped` as cancelled, exit code 1), `done` as the terminal turn read from
 `gnoshctl events <session id>`.
 
@@ -13,6 +13,7 @@ reports its state — `working`/`blocked` as running, `failed`/`stopped` as fail
 
 | Variable | What it does | Default |
 | --- | --- | --- |
+| `SWARM_GNOSH_STALL_TIMEOUT` | Stop a working or waiting session and fail the attempt after this long without a change in session state, status text, or log size. Accepts a positive Go duration such as `10m`. | `5m` |
 | `SWARM_GNOSHCTL` | `gnoshctl` binary used for `start`, `find` and `events`, run in the mission project directory | `gnoshctl` |
 | `GNOSHCTL_BIN` | `gnosh` binary, for `agents --json --all --cwd <project>` in the symlink-resolved project directory and for `--version` in the driver's own directory | `gnosh` |
 | `SWARM_GNOSH_VERSION` | engine version stamped on terminal attempts | first line of `gnosh --version`, trimmed to 80 bytes; `gnosh` when that call fails |

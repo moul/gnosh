@@ -129,7 +129,7 @@ func (r Report) validate(job Job) error {
 		return errors.New("driver returned another run or session")
 	}
 	switch r.Status {
-	case Running:
+	case Running, Waiting:
 		return nil
 	case Succeeded:
 		if strings.TrimSpace(r.Text) != "" {

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
@@ -124,16 +125,26 @@ func launch(j swarm.Job, name string) (string, error) {
 }
 
 type agentRow struct {
-	Log   string `json:"log"`
-	ID    string `json:"sessionId"`
-	Name  string `json:"name"`
-	Cwd   string `json:"cwd"`
-	State string `json:"state"`
+	Log       string    `json:"log"`
+	ID        string    `json:"sessionId"`
+	Name      string    `json:"name"`
+	Cwd       string    `json:"cwd"`
+	State     string    `json:"state"`
+	Status    string    `json:"status"`
+	StartedAt time.Time `json:"startedAt"`
 }
 
 func call(verb string, j swarm.Job) (swarm.Report, error) {
 	name := "swarm-" + j.Key
 	r := swarm.Report{Key: j.Key, ID: j.SessionID}
+	timeout := 5 * time.Minute
+	if value := os.Getenv("SWARM_GNOSH_STALL_TIMEOUT"); value != "" {
+		var err error
+		timeout, err = time.ParseDuration(value)
+		if err != nil || timeout <= 0 {
+			return r, fmt.Errorf("SWARM_GNOSH_STALL_TIMEOUT must be a positive duration, got %q", value)
+		}
+	}
 	if verb == "ensure" {
 		if err := checkout(j.Project, j.Mission); err != nil {
 			return r, fmt.Errorf("mission checkout: %w", err)
@@ -149,6 +160,11 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	if !uuid.MatchString(r.ID) {
 		return r, errors.New("missing or invalid Gnosh session id")
 	}
+	lock, err := lockRun(j)
+	if err != nil {
+		return r, err
+	}
+	defer lock.Close()
 	project, err := filepath.EvalSymlinks(j.Project)
 	if err != nil {
 		return r, err
@@ -170,29 +186,52 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	if len(matches) != 1 || matches[0].ID != r.ID {
 		return r, fmt.Errorf("cannot uniquely match session %s in project %s", r.ID, j.Mission)
 	}
-	logPath := matches[0].Log
+	row := matches[0]
+	logPath := row.Log
+	var logInfo os.FileInfo
 	if logPath != "" {
-		if err := captureLog(j, logPath); err != nil {
+		logInfo, err = captureLog(j, logPath)
+		if err != nil && !(row.active() && errors.Is(err, os.ErrNotExist)) {
 			return r, fmt.Errorf("read session log: %w", err)
 		}
 	}
-	switch state := matches[0].State; state {
-	case "working", "blocked":
-		r.Status = swarm.Running
-	case "failed", "stopped":
-		code := 1
-		r.Status, r.Outcome, r.ExitCode, r.EngineVersion = swarm.Failed, swarm.OutcomeFailed, &code, engineVersion()
-		if state == "stopped" {
-			r.Outcome = swarm.OutcomeCancelled
+	reason, err := stallReason(j, row, logInfo, time.Now(), timeout)
+	if err != nil {
+		return r, err
+	}
+	if reason != "" {
+		if row.active() {
+			if err := ctl(j, "stop", r.ID).Run(); err != nil {
+				reason += fmt.Sprintf(". Could not stop session %s: %v", r.ID, err)
+			}
 		}
-		r.Error = "Gnosh session " + state
-		r.Output = &swarm.Output{Stderr: r.Error}
+		return failedReport(r, swarm.OutcomeTimedOut, reason), nil
+	}
+	switch state := row.State; state {
+	case "working":
+		r.Status = swarm.Running
+	case "blocked":
+		r.Status = swarm.Waiting
+	case "failed", "stopped":
+		outcome := swarm.OutcomeFailed
+		if state == "stopped" {
+			outcome = swarm.OutcomeCancelled
+		}
+		return failedReport(r, outcome, "Gnosh session "+state), nil
 	case "done":
 		return result(j, r, logPath)
 	default:
 		return r, fmt.Errorf("unexpected Gnosh session state %q", state)
 	}
 	return r, nil
+}
+
+func failedReport(r swarm.Report, outcome, reason string) swarm.Report {
+	code := 1
+	r.Status, r.Outcome, r.Error = swarm.Failed, outcome, reason
+	r.ExitCode, r.EngineVersion = &code, engineVersion()
+	r.Output = &swarm.Output{Stderr: reason}
+	return r
 }
 
 type resultEvent struct {

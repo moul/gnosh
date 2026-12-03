@@ -189,7 +189,7 @@ func (s *Store) load(engine string) error {
 		for _, a := range m.Actions {
 			switch a.Status {
 			case Pending, Blocked:
-			case Starting, Running, Failed, Succeeded:
+			case Starting, Running, Waiting, Failed, Succeeded:
 				if a.Kind == "gnosh" && (a.RunKey == "" || a.Started == 0) {
 					return fmt.Errorf("missing run identity in %s/%s", id, a.ID)
 				}

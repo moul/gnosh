@@ -1,7 +1,7 @@
 const sectionNames={mem:"Memory",run:"Prompt and run",obs:"Observations",results:"Results"};
 function actionDetails(m,frame) {
   if(!frame)return empty("The source publishes no mem frame.");
-  const holds=entries(m.runs).filter(r=>r.frame===frame.id&&r.state==="active");
+  const holds=entries(m.runs).filter(r=>r.frame===frame.id&&openRun(r));
   const observations=entries(m.observations).filter(e=>e.frame===frame.id);
   const changes=m.changes.filter(e=>e.id===frame.id);
   const results=entries(m.results).filter(e=>e.frame===frame.id);
@@ -41,7 +41,7 @@ function eventText(m,e){
 }
 function runView(m,chosenFrame,evidence){
   const runs=entries(m.runs);
-  const run=m.runs.get(evidence)||runs.find(r=>r.frame===chosenFrame?.id)||runs.find(r=>r.state==="active")||runs[0];
+  const run=m.runs.get(evidence)||runs.find(r=>r.frame===chosenFrame?.id)||runs.find(openRun)||runs[0];
   if(!run)return `<section class="panel">${panelHead("sessions","Run")}${empty("No run attached to this mission.")}</section>`;
   const events=m.events.filter(e=>e.run===run.id || (e.id===run.id && e.kind.startsWith("run."))).slice().reverse();
   return `<section class="panel">${panelHead("sessions","Run",stateChip(run.state))}<div class="run-bar"><div><span class="field-label">Session</span><strong>${esc(run.session||"Not published")}</strong></div><div><span class="field-label">Run ID</span>${routeLink(["run",run.id],metaId(run.id),"text-link")}</div><div><span class="field-label">Mem frame</span>${routeLink(missionRoute(m,"mem",run.frame),esc(m.frames.get(run.frame)?.path || run.frame),"mono-link")}</div></div>${runs.length>1?`<div class="run-choices">${runs.map(r=>routeLink(["run",r.id],esc(r.id),"dep-link")).join("")}</div>`:""}
@@ -59,7 +59,7 @@ function missionView(parts){
   if(!m)return hero("Mission not found","")+empty("This mission is not in the received feed.");
   lastMission=m.id;
   const tab=Object.hasOwn(sectionNames,parts[2])?parts[2]:"mem";
-  const selected=m.frames.get(parts[3])||m.frames.get(entries(m.runs).find(r=>r.state==="active")?.frame)||entries(m.frames)[0];
+  const selected=m.frames.get(parts[3])||m.frames.get(entries(m.runs).find(openRun)?.frame)||entries(m.frames)[0];
   const options=entries(model.missions).map(x=>`<option value="${esc(x.id)}" ${x===m?"selected":""}>${esc(x.id)} · ${esc(x.title)}</option>`).join("");
   const goals=entries(model.objectives).filter(o=>(o.missions||[]).includes(m.id));
   const crumbs=`<div class="mission-context">${metaId(m.id)}${goals.map(o=>routeLink(["roadmap",o.id],icon("goal",14)+esc(o.title),"cause-link")).join("")}${stateChip(missionState(m))}<span class="ctx-links">${routeLink(["attempts",m.id],icon("list",14)+"Attempts","text-link")}${routeLink(["graph",m.id],icon("graph",14)+"Graph","text-link")}${routeLink(["mem",m.id],icon("mem",14)+"Mem","text-link")}${routeLink(["history",m.id],icon("history",14)+"History","text-link")}</span></div>`;

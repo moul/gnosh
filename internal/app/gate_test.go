@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gnosh-ai/gnosh/internal/app/apptest"
 	"github.com/gnosh-ai/gnosh/internal/core"
@@ -384,6 +385,21 @@ func TestGateConfirmAlwaysAsksAPerson(t *testing.T) {
 			has(t, "the result", r.out, `"tool_name":"Drop"`)
 		})
 	}
+	t.Run("dontAsk refuses confirmation in a background session", func(t *testing.T) {
+		var dropped []string
+		w := apptest.NewWorld(t, script()...)
+		o := testOptions(w, "-p", "--permission-mode", "dontAsk", "--allowedTools", "Drop", "--", "drop the scratch machine")
+		o.Features = []Feature{dropFeature(&dropped)}
+		o.Environ = append(o.Environ, AsksEnv+"="+filepath.Join(w.Root, "run"))
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		r := runWith(t, ctx, o).wantCode(t, 0)
+		hasNot(t, "stderr", r.err, "waiting for an answer")
+		if len(dropped) != 0 {
+			t.Fatalf("the call ran without approval: %v", dropped)
+		}
+		has(t, "what the model read", toolResult(t, w, 1, "c1"), "requires a person's approval", "dontAsk")
+	})
 	t.Run("a deny rule refuses it outright", func(t *testing.T) {
 		w, _, dropped := unattended(t, nil, "-y", "--disallowedTools", "Drop(*)", "--")
 		if len(dropped) != 0 {

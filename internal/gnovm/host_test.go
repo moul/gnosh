@@ -292,6 +292,24 @@ func TestTornTailIsCut(t *testing.T) {
 	require.Len(t, entries, 2)
 }
 
+func TestDefaultBudgetFitsStdlibAndVM(t *testing.T) {
+	// The base measures process-wide heap growth. Load it without parallel tests.
+	h, err := NewHost(Options{
+		Dir: t.TempDir(), Client: NewClientID(),
+		Probe: func() (HostMemory, error) { return HostMemory{Available: 736 << 20}, nil },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = h.Close() })
+	h.ensureBase()
+	_, err = h.base.ensure(append(ImportablePackages(), "fmt"))
+	require.NoError(t, err)
+	require.Equal(t, "42", run(t, h, "", "6 * 7").Value)
+	list, err := h.List("/proj")
+	require.NoError(t, err)
+	require.Positive(t, list.BaseBytes)
+	require.LessOrEqual(t, list.Used, list.Budget)
+}
+
 func TestBudgetEvictsLeastRecentlyUsed(t *testing.T) {
 	t.Parallel()
 	h, err := NewHost(Options{

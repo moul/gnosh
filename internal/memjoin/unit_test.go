@@ -24,6 +24,21 @@ import (
 	"github.com/gnosh-ai/gnosh/internal/transcript"
 )
 
+func TestSessionVMMemoryBudget(t *testing.T) {
+	b := newBench(t, Options{}, func(s *app.Session) {
+		s.Config = &config.Config{}
+		s.Config.Options.GnoVMMemoryBudgetMB.V = 64
+	})
+	client, err := b.j.vms.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := client.List(t.Context(), b.project)
+	if err != nil || list.Budget != 64<<20 {
+		t.Fatalf("configured budget = %d bytes, err = %v", list.Budget, err)
+	}
+}
+
 // bench is the join without the program around it: one session's facts,
 // made by hand, and what the join contributes to it. A test plays the
 // loop's part: it stores a reply, runs the tool, and stores the result

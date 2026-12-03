@@ -88,7 +88,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 		for _, a := range m.Actions {
 			item := scheduled{m.ID, m.workspace(), a}
 			switch a.Status {
-			case Starting, Running:
+			case Starting, Running, Waiting:
 				active = append(active, item)
 			case Pending:
 				canRun, bad := prerequisites(a, states)
@@ -123,7 +123,7 @@ func (s *Scheduler) step(ctx context.Context) error {
 		if p.TimeoutSeconds > 0 && item.action.StartedAt != nil && now.Sub(*item.action.StartedAt).Seconds() > p.TimeoutSeconds {
 			s.logf("warn", item.mission, item.action.ID, item.action.SessionID, "attempt %d timed out after %gs", item.action.Attempt, p.TimeoutSeconds)
 			if _, err := s.Store.change(item.mission, item.action.ID, func(next *Action, m Mission) (bool, error) {
-				if next.RunKey != item.action.RunKey || (next.Status != Starting && next.Status != Running) {
+				if next.RunKey != item.action.RunKey || !activeAttempt(next.Status) {
 					return false, nil
 				}
 				if err := runlog.SealTimeout(filepath.Join(s.Store.Control(m.ID), next.RunKey)); err != nil {

@@ -31,6 +31,8 @@ type Options struct {
 	// MemEmbeddingsURL is the embedding server for mem. Unset, nothing is
 	// sent anywhere.
 	MemEmbeddingsURL Value[string]
+	// GnoVMMemoryBudgetMB caps the shared VM budget in MiB. Zero selects it automatically.
+	GnoVMMemoryBudgetMB Value[int]
 	// WebSearchURL is the SearXNG server the WebSearch tool asks. Unset,
 	// there is no WebSearch tool.
 	WebSearchURL Value[string]
@@ -288,6 +290,10 @@ var optionDefs = []optionDef{
 		list:  func(o *Options) *[]ListItem { return &o.HiddenSkills }},
 
 	// mem.
+	{key: "gnovmMemoryBudgetMB", kind: oInt, def: "0 (automatic)",
+		what: "shared memory budget for the GnoVM standard library and resident VMs, in MiB", from: fromPlain, ownOnly: true,
+		bounded: true, min: 0, max: 1 << 30,
+		num: func(o *Options) *Value[int] { return &o.GnoVMMemoryBudgetMB }},
 	{key: "memoryText", kind: oEnum, def: "lean",
 		what: "which of gnosh's two texts about mem the model is given: the short one, or the one that says everything", from: fromPlain,
 		enum: []string{"lean", "full"},

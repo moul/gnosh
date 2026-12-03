@@ -113,6 +113,7 @@ function objectiveState(o) {
 }
 
 const allRuns = () => [...model.missions.values()].flatMap(m => [...m.runs.values()].map(run => ({m,run})));
-const activeRuns = () => allRuns().filter(({run}) => run.state === "active");
+const openRun = run => run.state === "active" || run.state === "waiting";
+const activeRuns = () => allRuns().filter(({run}) => openRun(run));
 const decisions = () => [...model.missions.values()].flatMap(m => [...m.decisions.values()].map(d => ({m,d})));
 const entries = m => [...m.values()];

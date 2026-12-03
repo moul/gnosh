@@ -115,7 +115,7 @@ func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestOnlyReadyInputsBecomeHumanCheckpoints(t *testing.T) {
 	m := daemonMission{ID: "m", Status: "running", Actions: []daemonAction{
-		{ID: "build", Kind: "gnosh", Status: "running", RunKey: "run", Worker: "w1", Attempt: 2, Since: "2026-01-02T03:04:05Z"},
+		{ID: "build", Kind: "gnosh", Status: "waiting", RunKey: "run", Worker: "w1", Attempt: 2, Since: "2026-01-02T03:04:05Z"},
 		{ID: "build/review", Kind: "input", Status: "pending", Depends: []string{"build"}},
 		{ID: "approval", Kind: "input", Status: "pending"},
 	}}
@@ -136,7 +136,7 @@ func TestOnlyReadyInputsBecomeHumanCheckpoints(t *testing.T) {
 	if len(gates) != 1 || gates[0] != "approval" {
 		t.Fatalf("checkpoints %v", gates)
 	}
-	if run.Worker != "w1" || run.Attempt != 2 || run.At != m.Actions[0].Since {
+	if run.State != "waiting" || run.Worker != "w1" || run.Attempt != 2 || run.At != m.Actions[0].Since {
 		t.Fatalf("incomplete run %+v", run)
 	}
 }

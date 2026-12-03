@@ -7,6 +7,7 @@ import (
 
 	"github.com/gnosh-ai/gnosh/internal/app"
 	"github.com/gnosh-ai/gnosh/internal/cli"
+	"github.com/gnosh-ai/gnosh/internal/config"
 	"github.com/gnosh-ai/gnosh/internal/gnovm"
 	gnovmtools "github.com/gnosh-ai/gnosh/internal/gnovm/tools"
 )
@@ -96,18 +97,30 @@ func New(o Options) app.Feature {
 // itself, and with it a worker, comes only with the first call. One
 // process has one client, so the directory the first caller names stands
 // for the process.
-func (p *process) client(dir, embeddings string) *gnovm.Lazy {
+func (p *process) client(dir string, cfg *config.Config) *gnovm.Lazy {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.vms == nil {
 		p.dir = dir
+		opts := vmOptions(dir, cfg)
+		if cfg != nil {
+			opts.Embeddings = cfg.Options.MemEmbeddingsURL.V
+		}
 		p.vms = gnovm.NewLazy(gnovm.ClientOptions{
-			Options:   gnovm.Options{Dir: dir, Embeddings: embeddings},
+			Options:   opts,
 			InProcess: p.opts.InProcess,
 			Binary:    p.opts.Binary,
 		})
 	}
 	return p.vms
+}
+
+func vmOptions(dir string, cfg *config.Config) gnovm.Options {
+	opts := gnovm.Options{Dir: dir}
+	if cfg != nil {
+		opts.BudgetBytes = int64(cfg.Options.GnoVMMemoryBudgetMB.V) << 20
+	}
+	return opts
 }
 
 // shutdown lets go of the client as the program ends. The wiring calls it

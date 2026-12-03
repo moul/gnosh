@@ -50,7 +50,7 @@ async function mxLoadAttempts(){
 // refreshInsight sees a difference and renders (live durations included).
 function mxSig(){
   const a=insight.data.attempts,list=a?.attempts||[];
-  return [a?.head,list.length,list.some(x=>x.outcome==="running")?a.now:"",mxJournal.head,insight.data.attemptsError,mxJournal.error].join("|");
+  return [a?.head,list.length,list.some(x=>openOutcome(x.outcome))?a.now:"",mxJournal.head,insight.data.attemptsError,mxJournal.error].join("|");
 }
 sectionLoaders.metrics=async()=>{
   const [m]=await Promise.all([getJSON("/console/v1/metrics"),mxLoadAttempts(),metricsJournal()]);
@@ -130,7 +130,7 @@ function mxHeatmap(A,t0,now){
 }
 // mxHistogram: durations of finished attempts in 12 bins, p50 and p90 marked.
 function mxHistogram(A){
-  const d=A.filter(a=>a.outcome!=="running"&&Number.isFinite(a.duration_seconds)).map(a=>a.duration_seconds).sort((x,y)=>x-y);
+  const d=A.filter(a=>!openOutcome(a.outcome)&&Number.isFinite(a.duration_seconds)).map(a=>a.duration_seconds).sort((x,y)=>x-y);
   if(!d.length)return chartEmpty("No finished attempt in this range, so there is no duration to bin yet.");
   const top=Math.max(d[d.length-1],.001),N=12,bw=top/N,counts=Array(N).fill(0);
   d.forEach(v=>counts[Math.min(N-1,Math.floor(v/bw))]++);
@@ -202,13 +202,13 @@ function metricsView(){
   const noSample="No sample in this range: samples are taken when the journal changes.";
   return head+range+`<div class="stats six">${tiles.map(([v,l])=>`<div class="stat plain"><div><strong>${esc(v)}</strong><span>${esc(l)}</span></div></div>`).join("")}</div><div class="mx-grid">`+
     chart("Workers: attempts over time","sessions",noAtt||mxGantt(A,t0,now),"wide")+
-    chart("Cumulative flow: todos by state","tree",chartStackArea({times,series:["succeeded","failed","blocked","running","starting","pending"].map(k=>({name:k,color:chartColors[k],values:S.map(s=>(s.todos||{})[k]||0)})),label:"Cumulative flow of todos by state",empty:noSample}))+
+    chart("Cumulative flow: todos by state","tree",chartStackArea({times,series:["succeeded","failed","blocked","waiting","running","starting","pending"].map(k=>({name:k,color:chartColors[k],values:S.map(s=>(s.todos||{})[k]||0)})),label:"Cumulative flow of todos by state",empty:noSample}))+
     chart("Queue depth","list",S.length?timeChart({times,series:[{name:"pending",color:chartColors.pending,values:S.map(s=>(s.todos||{}).pending||0)},{name:"active",color:chartColors.active,values:S.map(s=>s.active||0)}],label:"Queue depth"}):chartEmpty(noSample))+
     chart("Burndown per mission","roadmap",mxBurndown(t0,now))+
     chart("Attempt duration","clock",noAtt||mxHistogram(A))+
     chart("Failures, timeouts and retries","drop",noAtt||mxFailures(A,t0,now))+
     chart("Worker activity by hour of day (UTC)","metrics",noAtt||mxHeatmap(A,t0,now))+
-    chart("Todos by state","tree",timeChart({times,series:by("todos",["pending","running","succeeded","failed","blocked"]),label:"Todos by state"}))+
+    chart("Todos by state","tree",timeChart({times,series:by("todos",["pending","running","waiting","succeeded","failed","blocked"]),label:"Todos by state"}))+
     chart("Missions by state","mission",timeChart({times,series:by("missions",["pending","running","succeeded","failed"]),label:"Missions by state"}))+
     chart("Throughput: todos done per sample","pulse",timeChart({times,bars:true,series:[{name:"done",color:chartColors.done,values:delta}],label:"Throughput"}))+
     chart("Retries and failures (cumulative)","drop",timeChart({times,series:[{name:"retries",color:chartColors.retries,values:S.map(s=>s.retries)},{name:"failures",color:chartColors.failed,values:S.map(s=>s.failed)}],label:"Retries and failures"}))+

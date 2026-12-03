@@ -69,7 +69,7 @@ Every view is a hash route, so you can link to it (`#/overview`, `#/todo/MISSION
 | Console route | Daemon route | What it returns |
 |---|---|---|
 | `history?mission=&after=&limit=`, `history/state?rev=` | `/v1/journal`, `/v1/journal/state` | the journal, and its replay at a revision |
-| `attempts?mission=&action=&session=&worker=&limit=` | `/v1/attempts` | every attempt replayed from the journal: start, end, duration, worker, session, outcome (`running`, `succeeded`, `failed`, `cancelled`, `timed_out`), error, exit code, bounded output, and whether a retry followed and when |
+| `attempts?mission=&action=&session=&worker=&limit=` | `/v1/attempts` | every attempt replayed from the journal: start, end, duration, worker, session, outcome (`running`, `waiting`, `succeeded`, `failed`, `cancelled`, `timed_out`), error, exit code, bounded output, and whether a retry followed and when |
 | `live` | `/v1/live` | active runs and runs finished in the last fifteen minutes, their worker, timing, outcome, and a short conversation preview for active runs |
 | `runs/RUN_KEY` | `/v1/runs/RUN_KEY` | the attempt, captured conversation and memory, and adjacent run keys |
 | `exec/MISSION/ACTION` | `/v1/exec/...` | one todo's execution detail: the action, the retry policy that applies, its attempts, the attempts left and the next retry time |

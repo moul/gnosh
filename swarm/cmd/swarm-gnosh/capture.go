@@ -174,32 +174,32 @@ func readLines(src io.Reader, consume func([]byte), skipped func()) (int64, erro
 // The registry row has already been matched by project, name and session ID.
 // Persist the source offset with the events so a restarted poll cannot double
 // count or lose a completed line.
-func captureLog(j swarm.Job, path string) error {
-	lock, err := lockRun(j)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
+func captureLog(j swarm.Job, path string) (os.FileInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	dir := filepath.Join(j.Control, j.Key)
 	t, err := runlog.Load(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if t == nil {
 		t = &runlog.Trace{Source: "gnosh"}
 	}
 	if _, err = f.Seek(t.Offset, io.SeekStart); err != nil {
-		return err
+		return nil, err
 	}
 	n, err := readLines(f, func(line []byte) { captureLine(t, line, j.SessionID) }, func() { t.Truncated = true })
-	if err != nil || n == 0 {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	t.Offset += n
-	return t.Save(dir)
+	if n > 0 {
+		t.Offset += n
+		if err := t.Save(dir); err != nil {
+			return nil, err
+		}
+	}
+	return f.Stat()
 }

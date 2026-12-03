@@ -42,6 +42,47 @@ func (e *scripted) Call(_ context.Context, verb string, j Job) (Report, error) {
 	return r, nil
 }
 
+func TestWaitingAttemptSurvivesRestartAndKeepsWorker(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s := openTest(t, dir)
+	defer func() { s.Close() }()
+	eng := &scripted{used: map[string]int{}, reports: map[string][]Report{
+		"a": {{Status: Waiting}, {Status: Running}, {Status: Waiting}, {Status: Failed, Outcome: OutcomeTimedOut, Error: "no progress"}},
+	}}
+	sched := &Scheduler{Store: s, Engine: eng, Workers: 1, CallTimeout: time.Second}
+	if _, _, err := s.Create("m", Definition{Actions: []ActionSpec{
+		{ID: "a", Kind: "gnosh", Prompt: "first"}, {ID: "b", Kind: "gnosh", Prompt: "second"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{Running, Waiting, Running, Waiting, Failed} {
+		if err := sched.step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			s.Close()
+			s = openTest(t, dir)
+			sched.Store = s
+		}
+		m, err := s.Get("m")
+		if err != nil || m.Actions[0].Status != want || m.Actions[1].Status != Pending {
+			t.Fatalf("step %d: %+v, err %v", i, m, err)
+		}
+		attempts, _ := s.Attempts(AttemptFilter{})
+		if len(attempts) != 1 || attempts[0].N != 1 || attempts[0].Session != m.Actions[0].SessionID {
+			t.Fatalf("step %d: %+v", i, attempts)
+		}
+		a := attempts[0]
+		if want == Failed {
+			if a.EndedAt == nil || a.Outcome != OutcomeTimedOut || a.Error != "no progress" {
+				t.Fatalf("missing timeout receipt: %+v", a)
+			}
+		} else if a.EndedAt != nil || a.Outcome != want || !s.Busy() {
+			t.Fatalf("open attempt: %+v", a)
+		}
+	}
+}
+
 func TestRetryTimeoutAttemptsAndStack(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "state"))
 	defer s.Close()

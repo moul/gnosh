@@ -127,10 +127,10 @@ function memView(parts){
   const head=hero("Mem","Each mission is one gnosh project: its todos as frames, the sessions that hold them, and the thoughts, facts and rules they keep.")+"<!--error-->";
   if(!views)return head+loading("mem");
   if(!views.length)return head+empty("No mission in the store yet.");
-  const mission=views.find(v=>v.mission===r.mission)||views.find(v=>v.sessions.some(s=>s.state==="working"))||views[0];
+  const mission=views.find(v=>v.mission===r.mission)||views.find(v=>v.sessions.some(s=>s.state!=="ended"))||views[0];
   const session=r.session,todo=r.todo,M=mission.mission;
   const sessions=views.flatMap(v=>v.sessions.map(s=>({...s,mission:v.mission})));
-  const sessionList=`<div class="session-list">${sessions.length?sessions.map(s=>`<div class="session-pick-row kb-row">${routeLink(["mem",s.mission,s.id],`<span class="dot ${s.state==="working"?"green":"grey"}"></span><span><code>${esc(s.id.slice(0,16))}</code><small>${esc(s.mission)} · ${s.holds.length?`holds ${esc(s.holds.join(", "))}`:esc(s.state)} · ${s.frames??0} frames</small></span>`,"session-pick"+(s.id===session?" chosen":""))}${sessionLinkTo(s.id,icon("session",14),"icon-link")}</div>`).join(""):empty("No session has started.")}</div>`;
+  const sessionList=`<div class="session-list">${sessions.length?sessions.map(s=>`<div class="session-pick-row kb-row">${routeLink(["mem",s.mission,s.id],`<span class="dot ${s.state==="working"?"green":"grey"}"></span><span><code>${esc(s.id.slice(0,16))}</code><small>${esc(s.mission)} · ${s.state==="waiting"?"Needs input · ":""}${s.holds.length?`holds ${esc(s.holds.join(", "))}`:esc(s.state)} · ${s.frames??0} frames</small></span>`,"session-pick"+(s.id===session?" chosen":""))}${sessionLinkTo(s.id,icon("session",14),"icon-link")}</div>`).join(""):empty("No session has started.")}</div>`;
   const tabs=`<div class="tabs">${views.map(v=>routeLink(["mem",v.mission],`${esc(v.mission)} <span>${v.done}/${v.done+v.open}</span>`,v.mission===M?"current":"")).join("")}</div>`;
   // Search: a todo shows when it or one of its descendants matches.
   const q=memUI.q.trim().toLowerCase(),hits=new Set(),shown=new Set();

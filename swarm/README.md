@@ -75,7 +75,7 @@ Each action has a unique ID, kind, optional prerequisites and optional integer
 priority. A Gnosh action requires a prompt. Action IDs may contain
 slash-separated segments, which the console shows as a tree. A mission accepts
 up to 1000 actions; cycles and unknown prerequisites are rejected. Action
-states are `pending`, `starting`, `running`, `succeeded`, `failed` and
+states are `pending`, `starting`, `running`, `waiting`, `succeeded`, `failed` and
 `blocked`. Success carries `proof.text` and its SHA-256. A failed prerequisite
 blocks its dependents.
 
@@ -84,7 +84,8 @@ blocks its dependents.
 Swarm invokes a local adapter with `ensure` or `inspect`, one JSON object on
 stdin: `run_key`, `mission_id`, `action_id`, `project_dir`, `control_dir`,
 `prompt` and, once bound, `session_id`. The adapter answers with the run key,
-`session_id`, and `running`, `succeeded` with `text`, or `failed` with `error`.
+`session_id`, and `running`, `waiting` for input, `succeeded` with `text`, or
+`failed` with `error`. A waiting session keeps its worker and is still polled.
 Swarm persists the run key before calling the adapter. The Gnosh adapter
 records a launch intent first and uses the run key in the session name; after
 a lost response it searches the project for that exact name and attaches only

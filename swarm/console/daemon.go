@@ -108,7 +108,7 @@ func daemonFeed(socket, roadmap string, inline []byte) (readFeed, error) {
 }
 
 var consoleState = map[string]string{
-	"pending": "open", "starting": "active", "running": "active",
+	"pending": "open", "starting": "active", "running": "active", "waiting": "waiting",
 	"succeeded": "done", "failed": "failed", "blocked": "blocked",
 }
 

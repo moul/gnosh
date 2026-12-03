@@ -48,10 +48,11 @@ import (
 //
 // A call whose tool says a person must confirm it (core.Action.Confirm:
 // it throws away something that cannot be got back) is put to the person
-// even when step 2 would let it run, in every mode, skipped permissions
-// included. Only the person's own yes runs it: no rule, no hook's
-// approval and no PermissionRequest hook stands in, and "don't ask again"
-// is not offered. A deny rule still refuses it outright.
+// even when step 2 would let it run, including with skipped permissions.
+// In dontAsk mode it is refused immediately. Only the person's own yes
+// runs it: no rule, no hook's approval and no PermissionRequest hook
+// stands in, and "don't ask again" is not offered. A deny rule still
+// refuses it outright.
 //
 // A call its tool has already found unable to run is still judged by the
 // hooks and the rules, on what it was aimed at, so that a refused path
@@ -191,6 +192,9 @@ func (g *gate) Check(ctx context.Context, req agent.GateRequest) (dec agent.Deci
 	case permission.Allow:
 		if !confirm {
 			return agent.Decision{Allow: true, Input: changed}, nil
+		}
+		if d.Mode == permission.ModeDontAsk {
+			return agent.Decision{Reason: "This call did not run. It requires a person's approval, and dontAsk mode refuses calls that need approval."}, nil
 		}
 		d.Reason = "This call throws away something that cannot be got back, so gnosh asks before it runs, whatever the rules and the mode allow."
 	case permission.Deny:

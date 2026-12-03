@@ -46,7 +46,7 @@ function roadmapView(parts) {
     `<section class="panel">${panelHead("roadmap","Objective graph",buttons)}<div class="graph-split"><div class="graph-side">${graph(objectives,o)}<div class="graph-note"><span class="edge-sample"></span>Each prerequisite points to the objective that depends on it.<b>${count(objectives.length,"objective")}</b></div></div>${inspector}</div></section>`+
     `<section class="panel">${panelHead("mission","Missions",`<span class="muted">${count(activeRuns().length,"active session","active sessions")}</span>`)}<div class="table-wrap"><table class="mission-table"><thead><tr><th>Mission</th><th>Objective</th><th>Mem state</th><th>Session</th></tr></thead><tbody>${entries(model.missions).map(m=>{
       const goals=objectives.filter(g=>(g.missions||[]).includes(m.id));
-      const runs=entries(m.runs).filter(r=>r.state==="active");
+      const runs=entries(m.runs).filter(openRun);
       return `<tr><td>${routeLink(missionRoute(m),metaId(m.id)+`<strong>${esc(m.title)}</strong>`,"mission-link")}</td><td>${goals.map(g=>routeLink(["roadmap",g.id],esc(g.title),"muted-link")).join(", ")||"None"}</td><td>${stateChip(missionState(m))}</td><td>${runs.map(r=>routeLink(missionRoute(m,"run",r.frame,r.id),esc(r.session||r.id),"mono-link")).join(", ")||'<span class="quiet">None</span>'}</td></tr>`;
     }).join("")}</tbody></table></div></section>`;
 }

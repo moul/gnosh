@@ -193,7 +193,7 @@ func (s *Store) Busy() bool {
 	defer s.mu.Unlock()
 	for _, m := range s.missions {
 		for _, a := range m.Actions {
-			if a.Status == Starting || a.Status == Running {
+			if activeAttempt(a.Status) {
 				return true
 			}
 		}

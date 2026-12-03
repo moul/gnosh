@@ -50,7 +50,7 @@ func TestCaptureResumesAtCompleteLine(t *testing.T) {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := captureLog(j, path); err != nil {
+		if _, err := captureLog(j, path); err != nil {
 			t.Fatal(err)
 		}
 		s, err := runlog.Load(filepath.Join(j.Control, j.Key))

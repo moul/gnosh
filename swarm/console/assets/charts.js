@@ -3,7 +3,7 @@
 // small helpers. Every chart scales by its viewBox (width:100%).
 const chartColors={open:"#9aab9d",pending:"#9aab9d",starting:"#7fb98f",running:"#3f8f5d",active:"#3f8f5d",succeeded:"#215e42",done:"#215e42",failed:"#b4492c",blocked:"#c08a2e",waiting:"#d6a74a",retries:"#c08a2e",utilisation:"#3f8f5d",throughput:"#215e42",cancelled:"#8a978d",timed_out:"#7d5ba6",retried:"#c08a2e",dropped:"#a07a70",queue:"#9aab9d"};
 // Outcome colours of an attempt, in legend order.
-const outcomeColors={running:chartColors.running,succeeded:chartColors.succeeded,failed:chartColors.failed,cancelled:chartColors.cancelled,timed_out:chartColors.timed_out};
+const outcomeColors={running:chartColors.running,waiting:chartColors.waiting,succeeded:chartColors.succeeded,failed:chartColors.failed,cancelled:chartColors.cancelled,timed_out:chartColors.timed_out};
 // Fixed-order categorical hues for entities without a state (missions, workers).
 const chartSeries=["#2f6db3","#c0762e","#3f8f5d","#8c5a9e","#b4492c","#3d9a96","#7a7f2a","#a0527a"];
 function niceMax(v){

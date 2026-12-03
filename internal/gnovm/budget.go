@@ -20,8 +20,8 @@ import (
 func ProbeHostMemory() (HostMemory, error) { return probeHostMemory() }
 
 const (
-	// probeFailBudget is the budget when the host's memory cannot be read.
-	probeFailBudget = 256 << 20
+	// Leave room for the shared standard library, a VM and its GC reserve.
+	autoBudgetMin = 384 << 20
 	// autoBudgetMax caps the automatic budget.
 	autoBudgetMax = 1 << 30
 )
@@ -76,21 +76,21 @@ func (h *Host) usedWith(s *vmState) int64 {
 	return used + 3*largest
 }
 
-// budgetFor is the memory the VMs may use: the configured budget, or the
-// smaller of 1 GB and a tenth of the memory the host could give them, and
-// never more than half of that. "Could give" adds what the VMs already use
-// back to what is available, so the budget does not shrink as they grow.
+// budgetFor caps the configured or automatic budget at half of what the
+// host could give the VMs. That includes memory the VMs already use.
+// The automatic budget takes a tenth of that sum, clamped to 384 MiB–1 GiB
+// before applying the half-memory cap.
 func (h *Host) budgetFor(mem HostMemory, probeErr error) int64 {
 	if probeErr != nil {
 		if h.opts.BudgetBytes > 0 {
 			return h.opts.BudgetBytes
 		}
-		return probeFailBudget
+		return autoBudgetMin
 	}
 	could := int64(mem.Available) + h.usedBytes()
 	budget := h.opts.BudgetBytes
 	if budget <= 0 {
-		budget = min(autoBudgetMax, could/10)
+		budget = min(autoBudgetMax, max(autoBudgetMin, could/10))
 	}
 	return min(budget, could/2)
 }

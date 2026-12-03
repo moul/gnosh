@@ -150,7 +150,9 @@ func (p *process) memCommand(ctx context.Context, c *app.CommandContext) int {
 		fmt.Fprintln(c.Stdout, "no mem here yet: a session makes one when it first keeps something")
 		return cli.ExitOK
 	}
-	host, err := gnovm.NewHost(gnovm.Options{Dir: dir, Client: gnovm.NewClientID()})
+	opts := vmOptions(dir, c.Config)
+	opts.Client = gnovm.NewClientID()
+	host, err := gnovm.NewHost(opts)
 	if err != nil {
 		fmt.Fprintf(c.Stderr, "gnosh mem: mem could not be opened: %v\n", err)
 		return cli.ExitFailure

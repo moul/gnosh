@@ -176,6 +176,7 @@
 //	  memoryText               "lean" or "full": which of gnosh's two texts
 //	                           about mem the model is given
 //	  memReviewCloses          review a todo when it is closed
+//	  gnovmMemoryBudgetMB      shared VM memory budget in MiB (0 = automatic)
 //	  memEmbeddingsUrl         the embedding server for mem
 //	  webSearchUrl             the SearXNG server the WebSearch tool asks;
 //	                           unset, there is no WebSearch tool

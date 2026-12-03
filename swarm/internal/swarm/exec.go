@@ -219,15 +219,20 @@ func replayAttempts(entries []JournalEntry, now time.Time) []Attempt {
 				out[i].Error = e.Error
 			}
 		case e.Kind != JournalStatus:
-		case e.To == Starting || (e.To == Running && !running):
+		case e.To == Starting || (activeAttempt(e.To) && !running):
 			counts[key]++
 			n := e.Attempt
 			if n == 0 {
 				n = counts[key]
 			}
-			out = append(out, Attempt{Origin: attemptOrigin(e), Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: OutcomeRunning, Build: e.Build, Driver: e.Driver, Engine: e.Engine, EngineVersion: e.EngineVersion, Model: e.Model})
+			outcome := e.To
+			if outcome == Starting {
+				outcome = OutcomeRunning
+			}
+			out = append(out, Attempt{Origin: attemptOrigin(e), Mission: e.Mission, Action: e.Action, N: n, RunKey: e.RunKey, Session: e.Session, Worker: e.Worker, StartRev: e.Rev, StartedAt: e.At, Outcome: outcome, Build: e.Build, Driver: e.Driver, Engine: e.Engine, EngineVersion: e.EngineVersion, Model: e.Model})
 			open[key] = len(out) - 1
-		case e.To == Running:
+		case e.To == Running || e.To == Waiting:
+			out[i].Outcome = e.To
 			out[i].Session = e.Session
 			if e.EngineVersion != "" {
 				out[i].EngineVersion = e.EngineVersion
@@ -369,7 +374,7 @@ type StackSession struct {
 	Worker   string `json:"worker,omitempty"`
 	FirstRev uint64 `json:"first_rev"`
 	LastRev  uint64 `json:"last_rev"`
-	State    string `json:"state"` // working or ended
+	State    string `json:"state"` // working, waiting or ended
 }
 
 // MemStack is a session's stack of mem frames at a revision.
@@ -439,6 +444,9 @@ func (s *Store) MemStack(mission, session string, rev uint64) (MemStack, error) 
 		ss.LastRev, ss.State = a.EndRev, "ended"
 		if a.EndedAt == nil {
 			ss.LastRev, ss.State = head, "working"
+			if a.Outcome == Waiting {
+				ss.State = Waiting
+			}
 		}
 	}
 	for _, id := range order {
@@ -449,7 +457,7 @@ func (s *Store) MemStack(mission, session string, rev uint64) (MemStack, error) 
 			session = ss.ID
 		}
 		for _, ss := range out.Sessions {
-			if ss.State == "working" {
+			if ss.State != "ended" {
 				session = ss.ID
 			}
 		}

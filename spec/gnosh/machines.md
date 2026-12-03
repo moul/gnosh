@@ -218,10 +218,13 @@ not kept" instead of guessing (§9.5).
 - **Probe.** Linux: `MemAvailable` bounded by the tightest cgroup v2
   headroom up to the root (a level's limit is the lower of `memory.max` and
   `memory.high`; its usage is `memory.current` less reclaimable file cache).
-  macOS: free + speculative + file-backed pages. On failure: 256 MB.
-- **Budget.** min(1 GB, 10% of what the host could give), never above half
-  of that. "Could give" adds what the VMs already use, so the budget does
-  not shrink as they grow.
+  macOS: free + speculative + file-backed pages.
+- **Budget.** The automatic budget takes 10% of available memory plus what
+  the VMs already use, with a 384 MiB floor and a 1 GiB ceiling. Set
+  `options.gnovmMemoryBudgetMB` in user settings to choose a budget in MiB
+  (0 selects automatic sizing). Both budgets are capped at
+  `(available memory + VM usage) / 2`. If the probe fails,
+  the worker uses the configured budget or 384 MiB.
 - **Accounting.** The shared base (the loaded standard library) by its
   measured heap; each resident VM: its cap + 400 × its declaration bytes +
   0.3 MB per imported package + 1 MB; plus a reserve of 3 × the largest
@@ -530,7 +533,8 @@ memory accounting; that is the status line, and it stays.
   `default_gas`, `ns_per_gas`, `in_process`, honoured only from the user's
   global config): the host takes these values, but the earlier harness
   passed only the data directory and the embedding URL, so the defaults
-  always applied (as read at main; see `open-questions.md` Q12).
+  always applied (as read at main; see `open-questions.md` Q12). The current
+  harness exposes the shared budget as `options.gnovmMemoryBudgetMB` (§6).
 - **A separate worker binary**, a worker pool, a cross-process memory
   ledger: phase 6, not started.
 - **GNOMEM v1** ("the board"): existed for hours on 2026-10-30, replaced by

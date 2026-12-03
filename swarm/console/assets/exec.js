@@ -33,7 +33,8 @@ sectionLoaders.attempts=async parts=>{
 };
 
 // ---------------------------------------------------------------- shared bits
-const outcomeLook={running:["active","active","Running"],succeeded:["done","check","Success"],failed:["failed","drop","Failure"],cancelled:["dropped","drop","Cancelled"],timed_out:["blocked","wait","Timed out"]};
+const openOutcome=o=>o==="running"||o==="waiting";
+const outcomeLook={waiting:["waiting","wait","Needs input"],running:["active","active","Running"],succeeded:["done","check","Success"],failed:["failed","drop","Failure"],cancelled:["dropped","drop","Cancelled"],timed_out:["blocked","wait","Timed out"]};
 function outcomeChip(o){
   const [cls,ic,label]=outcomeLook[o]||["unknown","open",o||"unknown"];
   return `<span class="chip ${cls}">${icon(ic,13)}${esc(label)}</span>`;
@@ -72,7 +73,7 @@ function attemptBar(attempts,next){
     marks+="</a>";
   });
   if(nx)marks+=`<line class="ab-next" x1="${x(nx)}" x2="${x(nx)}" y1="4" y2="40"><title>next attempt at ${esc(stamp(next))}</title></line><text class="ab-label" x="${Math.min(W-40,x(nx)+4)}" y="10">next</text>`;
-  return `<figure class="attempt-bar"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Attempt timeline">${marks}<text class="ab-axis" x="${L}" y="${H-3}">${esc(stamp(new Date(t0).toISOString()))}</text><text class="ab-axis" x="${W-R}" y="${H-3}" text-anchor="end">${esc(stamp(new Date(t1).toISOString()))}</text></svg><figcaption class="legend">${["succeeded","failed","timed_out","cancelled","running"].map(o=>`<span><i class="ab-sw ${o}"></i>${esc(outcomeLook[o][2])}</span>`).join("")}<span><i class="ab-sw gap"></i>Backoff</span></figcaption></figure>`;
+  return `<figure class="attempt-bar"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Attempt timeline">${marks}<text class="ab-axis" x="${L}" y="${H-3}">${esc(stamp(new Date(t0).toISOString()))}</text><text class="ab-axis" x="${W-R}" y="${H-3}" text-anchor="end">${esc(stamp(new Date(t1).toISOString()))}</text></svg><figcaption class="legend">${["succeeded","failed","timed_out","cancelled","running","waiting"].map(o=>`<span><i class="ab-sw ${o}"></i>${esc(outcomeLook[o][2])}</span>`).join("")}<span><i class="ab-sw gap"></i>Backoff</span></figcaption></figure>`;
 }
 // attemptLanes draws attempts over time, one lane per group (mission, todo...).
 function attemptLanes(attempts,laneOf,label){
@@ -92,8 +93,8 @@ function attemptTable(attempts,cols={}){
   return `<div class="table-wrap"><table class="attempt-table"><thead><tr>${cols.todo===false?"":"<th>Todo</th>"}<th>Attempt</th><th>Start</th><th>Duration</th>${cols.worker===false?"":"<th>Worker</th>"}${cols.session===false?"":"<th>Session</th>"}<th>Outcome</th><th>Exit or error</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function attemptStats(attempts){
-  const done=attempts.filter(a=>a.outcome!=="running"),ok=done.filter(a=>a.outcome==="succeeded").length;
-  return {count:attempts.length,ok,done:done.length,rate:done.length?Math.round(ok/done.length*100)+" %":"n/a",busy:attempts.reduce((s,a)=>s+Math.max(0,attemptSeconds(a)||0),0),running:attempts.filter(a=>a.outcome==="running")};
+  const done=attempts.filter(a=>!openOutcome(a.outcome)),ok=done.filter(a=>a.outcome==="succeeded").length;
+  return {count:attempts.length,ok,done:done.length,rate:done.length?Math.round(ok/done.length*100)+" %":"n/a",busy:attempts.reduce((s,a)=>s+Math.max(0,attemptSeconds(a)||0),0),running:attempts.filter(a=>openOutcome(a.outcome))};
 }
 const statTiles=list=>`<div class="stats four">${list.map(([v,l,ic,cls="plain"])=>`<div class="stat ${cls}"><span class="stat-icon">${icon(ic,19)}</span><div><strong>${v}</strong><span>${esc(l)}</span></div></div>`).join("")}</div>`;
 
@@ -118,7 +119,7 @@ function attemptOutput(a){
   const tools=calls.length?`<div class="out-block"><div class="out-head"><span class="field-label">Tool calls <b>${calls.length}</b></span></div><ol class="tool-calls">${calls.map((c,i)=>`<li><div class="tool-head"><code>${esc(c.name)}</code>${c.duration_ms!==undefined?`<span class="muted">${esc(fmtSeconds(c.duration_ms/1000))}</span>`:""}${c.error?`<span class="chip failed">${icon("drop",12)}error</span>`:""}</div>${outputBlock(`${id}-t${i}-in`,"Input",asText(c.input))}${outputBlock(`${id}-t${i}-out`,"Output",asText(c.output))}${c.error?outputBlock(`${id}-t${i}-err`,"Error",asText(c.error)):""}</li>`).join("")}</ol></div>`:"";
   const body=outputBlock(id+"-text","Result",o.text,o.truncated)+tools+outputBlock(id+"-stdout","stdout",o.stdout,o.truncated)+outputBlock(id+"-stderr","stderr",o.stderr,o.truncated)+(a.error?outputBlock(id+"-error","Error",a.error):"");
   const meta=`<div class="att-meta"><span>Run key ${a.run_key?runPageLink(a,a.run_key):"n/a"}</span><span>Tokens ${attemptTokens(a)}</span><span>Revisions ${a.start_rev??"?"} to ${a.end_rev??"..."}</span>${a.ended_at?`<span>Ended <time title="${esc(a.ended_at)}">${esc(stamp(a.ended_at))}</time></span>`:""}${a.retried?`<span>Retried${a.next_attempt_at?" at "+esc(stamp(a.next_attempt_at)):""}</span>`:""}</div>`;
-  return meta+(o.truncated?`<p class="notice">${icon("question",15)} The output was truncated: only its start is kept.</p>`:"")+(body||empty(a.outcome==="running"?"Still running: the output appears when the attempt ends.":"No output captured."));
+  return meta+(o.truncated?`<p class="notice">${icon("question",15)} The output was truncated: only its start is kept.</p>`:"")+(body||empty(a.outcome==="waiting"?"Waiting for input.":a.outcome==="running"?"Still running: the output appears when the attempt ends.":"No output captured."));
 }
 function attemptsList(attempts){
   if(!attempts.length)return empty("No attempt yet: the todo has not started.");

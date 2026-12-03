@@ -281,6 +281,7 @@ func TestOptions(t *testing.T) {
     "hiddenSkills": ["pdf", "xlsx", "pdf"],
     "claudeMdExcludes": ["**/vendor/**/CLAUDE.md", "/work/old"],
     "memoryText": "full",
+    "gnovmMemoryBudgetMB": 512,
     "memReviewCloses": false,
     "memEmbeddingsUrl": "http://127.0.0.1:8090",
     "webSearchUrl": "http://127.0.0.1:8888",
@@ -337,6 +338,7 @@ func TestOptions(t *testing.T) {
 	check("claudeMdExcludes", items(o.ClaudeMdExcludes), []string{"**/vendor/**/CLAUDE.md", "/work/old"})
 	check("the files left out", items(cfg.Context.Exclude), []string{"**/vendor/**/CLAUDE.md", "/work/old"})
 	check("memoryText", o.MemoryText.V, "full")
+	check("gnovmMemoryBudgetMB", o.GnoVMMemoryBudgetMB.V, 512)
 	check("memReviewCloses", o.MemReviewCloses.V, false)
 	check("memEmbeddingsUrl", o.MemEmbeddingsURL.V, "http://127.0.0.1:8090")
 	check("webSearchUrl", o.WebSearchURL.V, "http://127.0.0.1:8888")

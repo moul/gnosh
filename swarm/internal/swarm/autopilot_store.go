@@ -79,11 +79,11 @@ func foldPilot(p *autopilot.Ledger, e JournalEntry, project string) {
 	}
 	todo := autopilot.Todo(e.Mission, e.Action)
 	p.Last[todo] = e.Rev
-	if id := autopilot.Attempt(e.RunKey); e.To == Starting || (e.To == Running && p.Nodes[id].ID == "") {
+	if id := autopilot.Attempt(e.RunKey); e.To == Starting || (activeAttempt(e.To) && p.Nodes[id].ID == "") {
 		p.Policy.Started(e.Mission)
 		p.Nodes[id] = autopilot.Node{ID: id, Origin: attemptOrigin(e)}
 	}
-	if e.Outcome != "" || ((e.From == Starting || e.From == Running) && (e.To == Succeeded || e.To == Failed)) {
+	if e.Outcome != "" || (activeAttempt(e.From) && (e.To == Succeeded || e.To == Failed)) {
 		u := autopilot.Usage{}
 		if e.Usage != nil {
 			u = *e.Usage
@@ -361,7 +361,7 @@ func (s *Store) AutopilotStatus(workers int, scope autopilot.Scope) (PilotStatus
 			continue
 		}
 		for _, a := range m.Actions {
-			if a.Status == Starting || a.Status == Running {
+			if activeAttempt(a.Status) {
 				status.Active++
 			}
 			if a.WaitingSince != nil {

@@ -22,7 +22,7 @@ type Sample struct {
 	Rev      uint64         `json:"rev"`
 	Missions map[string]int `json:"missions"` // by mission status
 	Todos    map[string]int `json:"todos"`    // by action status
-	Active   int            `json:"active"`   // starting or running
+	Active   int            `json:"active"`   // attempts holding a worker, including those waiting for input
 	Done     int            `json:"done"`     // cumulative successes
 	Failed   int            `json:"failed"`   // cumulative failures
 	Retries  int            `json:"retries"`  // cumulative retries: driver errors retried at the next poll, and attempts retried by policy
@@ -63,11 +63,11 @@ func (s *series) observe(e JournalEntry, _ []JournalEntry) {
 		s.retries++
 	case JournalStatus:
 		s.actions[e.Mission][e.Action] = e.To
-		if e.To == Pending && (e.From == Running || e.From == Starting) {
+		if e.To == Pending && activeAttempt(e.From) {
 			s.retries++ // an attempt failed and its policy retries it
 		}
 		switch e.To {
-		case Starting, Running:
+		case Starting, Running, Waiting:
 			if _, ok := s.started[key]; !ok {
 				s.started[key] = e.At
 			}
@@ -91,7 +91,7 @@ func (s *series) observe(e JournalEntry, _ []JournalEntry) {
 		m := Mission{}
 		for _, status := range actions {
 			sample.Todos[status]++
-			if status == Starting || status == Running {
+			if activeAttempt(status) {
 				sample.Active++
 			}
 			m.Actions = append(m.Actions, Action{Status: status})
@@ -213,7 +213,7 @@ type MemTodo struct {
 // MemSession is one session that worked on the mission.
 type MemSession struct {
 	ID     string   `json:"id"`
-	State  string   `json:"state"` // working or ended
+	State  string   `json:"state"` // working, waiting or ended
 	Holds  []string `json:"holds"`
 	Frames []string `json:"frames"`
 }
@@ -230,7 +230,7 @@ type MemView struct {
 	Rules    []MemNote    `json:"rules"`
 }
 
-var memState = map[string]string{Pending: "open", Starting: "doing", Running: "doing", Succeeded: "done", Failed: "dropped", Blocked: "blocked"}
+var memState = map[string]string{Pending: "open", Starting: "doing", Running: "doing", Waiting: "waiting", Succeeded: "done", Failed: "dropped", Blocked: "blocked"}
 
 func readNotes(path string) (SessionNotes, bool) {
 	var n SessionNotes
@@ -266,7 +266,7 @@ func (s *Store) Mem(id string) (MemView, error) {
 		} else if t.State != "dropped" {
 			v.Open++
 		}
-		if a.Status == Starting || a.Status == Running {
+		if activeAttempt(a.Status) {
 			t.HeldBy = a.SessionID
 			if t.HeldBy == "" {
 				t.HeldBy = "lease " + a.RunKey[:min(8, len(a.RunKey))]
@@ -297,6 +297,9 @@ func (s *Store) Mem(id string) (MemView, error) {
 			ms.Frames = append(ms.Frames, a.ID)
 			if t.HeldBy == a.SessionID {
 				ms.State = "working"
+				if a.Status == Waiting {
+					ms.State = Waiting
+				}
 				ms.Holds = append(ms.Holds, a.ID)
 			}
 		}
@@ -344,8 +347,9 @@ func (s *Store) Mem(id string) (MemView, error) {
 		v.Sessions = append(v.Sessions, *ms)
 	}
 	sort.Slice(v.Sessions, func(i, j int) bool {
-		if v.Sessions[i].State != v.Sessions[j].State {
-			return v.Sessions[i].State == "working"
+		activeI, activeJ := v.Sessions[i].State != "ended", v.Sessions[j].State != "ended"
+		if activeI != activeJ {
+			return activeI
 		}
 		return v.Sessions[i].ID < v.Sessions[j].ID
 	})
@@ -566,7 +570,7 @@ func (s *Store) Doctor(in *Insight) Doctor {
 				keys[m.ID][a.RunKey] = true
 			}
 			switch a.Status {
-			case Starting, Running:
+			case Starting, Running, Waiting:
 				active++
 				age := now.Sub(started[m.ID+"/"+a.ID])
 				if in.StuckAfter > 0 && !started[m.ID+"/"+a.ID].IsZero() && age > in.StuckAfter {

@@ -99,7 +99,7 @@ function runningCard(pairs){
     const f=w.nodes.get(frameHref(m.id,run.frame));
     const a=(w.outgoing.get(f?.href)||[]).map(e=>w.nodes.get(e.to)).find(n=>n.a?.run_key===run.id);
     const log=m.events.filter(e=>e.kind==="run.log"&&e.run===run.id).at(-1);
-    const detail=log?.text||a?.owner||run.session||"Starting session";
+    const detail=run.state==="waiting"?"Needs input":log?.text||a?.owner||run.session||"Starting session";
     return `<a class="work-row" href="${esc(hash("run",run.id))}"><i class="live-dot"></i><div><strong>${esc(f?.title||run.frame)}</strong><small>${esc(detail)}</small></div><time>${Number.isFinite(a?.duration)?fmtSeconds(a.duration):"—"}</time></a>`;
   }).join("");
   return `<section class="work-card running-card">${workHeading("pulse","Running now",quantity(pairs.length))}${rows||empty("No work running.")}${pairs.length>3?outlineLink(hash("fleet"),"All active sessions"):""}</section>`;

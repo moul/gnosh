@@ -168,7 +168,7 @@ func diff(old *Mission, next Mission) []JournalEntry {
 		}
 		e.Attempt, e.Worker = a.Attempt, a.Worker
 		e.EngineVersion, e.Model = a.EngineVersion, a.Model
-		if e.Kind == JournalStatus && ok && (prev.Status == Starting || prev.Status == Running) && a.Status != Running {
+		if e.Kind == JournalStatus && ok && activeAttempt(prev.Status) && !activeAttempt(a.Status) {
 			// The attempt ended: keep what it produced.
 			e.Outcome, e.ExitCode, e.Output, e.NextAt = a.Outcome, a.ExitCode, a.Output, a.NextAt
 		}

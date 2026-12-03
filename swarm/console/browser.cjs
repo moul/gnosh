@@ -241,6 +241,21 @@ async function checkGroupedProgramme(page,demo){
       await view.close();
     }
 
+    await page.goto(demo);
+    const waitingKey=await page.evaluate(()=>{
+      const {m,run}=activeRuns()[0];
+      const at=model.events.at(-1).at;
+      applyEvent(model,{...run,seq:model.cursor+1,state:"waiting"});
+      applyEvent(model,{kind:"frame.state",mission:m.id,id:run.frame,seq:model.cursor+1,at,state:"waiting"});
+      render();
+      return run.id;
+    });
+    const waitingCard=page.locator(`#lane-gate [data-run-key="${waitingKey}"]`);
+    await visible(waitingCard.getByText("Needs input",{exact:true}));
+    assert.equal(await page.locator(`.live-lane [data-run-key="${waitingKey}"]`).count(),1);
+    await waitingCard.click();
+    await visible(page.locator(".run-page .chip.waiting"));
+
     await checkGroupedProgramme(page,demo);
     await page.reload();
     await page.goto(demo+"#/roadmap");
