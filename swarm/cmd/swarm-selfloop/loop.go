@@ -23,6 +23,8 @@ type loop struct {
 	be  backend
 	wt  string
 	llm *client
+	// integrated counts the missions the current round integrated.
+	integrated int
 }
 
 func (l *loop) logf(format string, args ...any) {
@@ -365,6 +367,7 @@ func (l *loop) files(ctx context.Context) []string {
 
 // round runs one round of the loop.
 func (l *loop) round(ctx context.Context) error {
+	l.integrated = 0
 	b, err := gather(ctx, l.be)
 	if err != nil {
 		return err
@@ -405,7 +408,6 @@ func (l *loop) round(ctx context.Context) error {
 		}
 		return nil
 	}
-	integrated := 0
 	for _, p := range out.Missions[:min(len(out.Missions), l.cfg.PerRound)] {
 		if strings.TrimSpace(p.Title) == "" {
 			l.logf("round %d: skipped a proposal with no title", n)
@@ -434,10 +436,10 @@ func (l *loop) round(ctx context.Context) error {
 			return err
 		}
 		if ok {
-			integrated++
+			l.integrated++
 		}
 	}
-	if integrated > 0 && before != "" {
+	if l.integrated > 0 && before != "" {
 		if after := l.capture(ctx, fmt.Sprintf("r%d-after.png", n)); after != "" {
 			if err := l.emit(swarm.LoopScreenshots, swarm.LoopEvent{Round: n, Before: before, After: after}, autopilot.Origin{Why: "Console before and after the round."}); err != nil {
 				l.logf("round %d: screenshots not recorded: %v", n, err)

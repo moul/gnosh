@@ -47,6 +47,11 @@ type config struct {
 	LLM, Model, Key      string
 	Chromium, Prompt     string
 	Rounds, PerRound     int
+	Every                time.Duration // pause between rounds
+	BudgetDay            int           // tokens per UTC day, 0 for none
+	StopAfter            int           // consecutive empty rounds before exiting
+	// Now is the clock of the budget; nil is time.Now.
+	Now func() time.Time
 	// GateCmd is a shell command run at the worktree root; empty runs go
 	// vet and go test in the scope.
 	GateCmd     string
@@ -80,7 +85,10 @@ func main() {
 	flag.StringVar(&cfg.Worktree, "worktree", "", "integration worktree, created on branch integration from the repo HEAD if absent (required)")
 	flag.StringVar(&cfg.LLM, "llm", os.Getenv("SWARM_LLM_BASE"), "OpenAI-compatible base URL, e.g. https://host/v1 (defaults to SWARM_LLM_BASE)")
 	flag.StringVar(&cfg.Model, "model", "qwen3.8-flash-next", "model id")
-	flag.IntVar(&cfg.Rounds, "rounds", 1, "rounds to run")
+	flag.IntVar(&cfg.Rounds, "rounds", 1, "rounds to run; 0 runs until stopped (needs -every)")
+	flag.DurationVar(&cfg.Every, "every", 0, "pause between two rounds, e.g. 30m (0: back to back)")
+	flag.IntVar(&cfg.BudgetDay, "budget-day", 0, "most tokens the loop spends per UTC day, read from the journal; past it the loop waits for the next day (0: no budget)")
+	flag.IntVar(&cfg.StopAfter, "stop-after", 0, "exit after this many consecutive rounds that integrate nothing (0: never)")
 	flag.IntVar(&cfg.PerRound, "per-round", 2, "most missions proposed per round")
 	flag.StringVar(&cfg.Chromium, "chromium", "", "headless chromium for before and after screenshots (empty disables them)")
 	flag.StringVar(&cfg.Prompt, "prompt", "", "if set, recorded as an owner prompt before round 1")
@@ -113,8 +121,12 @@ func run(ctx context.Context, cfg config) error {
 		return errors.New("-llm (or SWARM_LLM_BASE) is required")
 	case !swarm.ValidProject(cfg.Project):
 		return fmt.Errorf("invalid project id %q", cfg.Project)
-	case cfg.Rounds < 1 || cfg.PerRound < 1:
-		return errors.New("-rounds and -per-round must be at least 1")
+	case cfg.Rounds < 0 || cfg.PerRound < 1:
+		return errors.New("-rounds cannot be negative and -per-round must be at least 1")
+	case cfg.Rounds == 0 && cfg.Every <= 0:
+		return errors.New("-rounds 0 (no limit) needs -every")
+	case cfg.Every < 0 || cfg.BudgetDay < 0 || cfg.StopAfter < 0:
+		return errors.New("-every, -budget-day and -stop-after cannot be negative")
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
@@ -165,12 +177,10 @@ func run(ctx context.Context, cfg config) error {
 			return err
 		}
 	}
-	for i := 0; i < cfg.Rounds; i++ {
-		if err := l.round(ctx); err != nil {
-			return err
-		}
+	if err := l.rounds(ctx); err != nil {
+		return err
 	}
-	if ev, err = be.Evolution(ctx); err != nil {
+	if ev, err = be.Evolution(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}
 	c := ev.Counters

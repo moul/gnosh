@@ -1,0 +1,42 @@
+# One self-improvement loop per project, against a running hub.
+#
+#   systemctl enable --now swarm-selfloop@dogfood
+#   systemctl enable --now swarm-selfloop@wikirealm
+#
+# Each instance reads /etc/swarm/selfloop/<project>.env, for example:
+#
+#   SWARM_HUB=unix:/var/lib/swarm/swarmd.sock
+#   SWARM_LLM_BASE=https://llm.example/v1
+#   SWARM_LLM_KEY=...                      (optional)
+#   SELFLOOP_REPO=/var/lib/swarm/repos/wikirealm
+#   SELFLOOP_ARGS=-model qwen3.8-flash-next -gate "make gate" -scope . -charter /var/lib/swarm/repos/wikirealm/charter.md -subject "a Gno wiki realm with its own economy" -title "Wikirealm"
+#
+# The loop writes its events through the hub's API and takes no lock, so it
+# runs next to the console. It waits -every between rounds, waits for the
+# next UTC day once -budget-day tokens are spent, and exits after
+# -stop-after rounds that integrate nothing; Restart=on-failure keeps that
+# exit final until an operator restarts it.
+[Unit]
+Description=swarm self-improvement loop for project %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=swarm
+Group=swarm
+EnvironmentFile=/etc/swarm/selfloop/%i.env
+WorkingDirectory=/var/lib/swarm
+# eval keeps the quotes of SELFLOOP_ARGS, e.g. -gate "make gate"; $$ hands
+# the variables to sh rather than to systemd.
+ExecStart=/bin/sh -c 'eval exec /usr/local/bin/swarm-selfloop -project %i -repo "$$SELFLOOP_REPO" -worktree /var/lib/swarm/integration/%i -rounds 0 -every 30m -per-round 2 -budget-day 400000 -stop-after 6 $$SELFLOOP_ARGS'
+Restart=on-failure
+RestartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/swarm
+
+[Install]
+WantedBy=multi-user.target
