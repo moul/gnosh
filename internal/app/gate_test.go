@@ -400,6 +400,29 @@ func TestGateConfirmAlwaysAsksAPerson(t *testing.T) {
 		}
 		has(t, "what the model read", toolResult(t, w, 1, "c1"), "requires a person's approval", "dontAsk")
 	})
+	t.Run("dontAsk refuses confirmation with a person at the terminal", func(t *testing.T) {
+		var dropped []string
+		w := apptest.NewWorld(t, script()...)
+		pr, pw := io.Pipe()
+		s := &seat{t: t, in: pw, out: &safeBuffer{}, errs: &safeBuffer{}, signals: make(chan os.Signal, 4), done: make(chan int, 1)}
+		o := testOptions(w, "--permission-mode", "dontAsk")
+		o.Features = []Feature{dropFeature(&dropped)}
+		o.Stdin, o.Stdout, o.Stderr = pr, s.out, s.errs
+		o.StdinIsTerminal, o.StdoutIsTerminal = true, true
+		o.Signals = s.signals
+		go func() { s.done <- Main(context.Background(), o) }()
+		defer func() { pw.Close(); <-s.done }()
+		s.see("permission mode dontAsk")
+		s.typeLine("drop the scratch machine")
+		s.see("Over.")
+		if strings.Contains(s.out.String(), "Allow Drop?") {
+			t.Errorf("dontAsk put the question to the person:\n%s", clip(s.out.String()))
+		}
+		if len(dropped) != 0 {
+			t.Fatalf("the call ran without approval: %v", dropped)
+		}
+		has(t, "what the model read", toolResult(t, w, 1, "c1"), "requires a person's approval", "dontAsk")
+	})
 	t.Run("a deny rule refuses it outright", func(t *testing.T) {
 		w, _, dropped := unattended(t, nil, "-y", "--disallowedTools", "Drop(*)", "--")
 		if len(dropped) != 0 {
