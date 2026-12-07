@@ -285,11 +285,13 @@ func shellGate(command, scope string) func(context.Context, string) (bool, strin
 	}
 }
 
-// goGate runs go vet and go test in dir.
+// goGate runs go vet and go test in dir, on that module alone: a go.work
+// in a parent of the worktree must not decide what is built.
 func goGate(ctx context.Context, dir string) (bool, string) {
 	for _, args := range [][]string{{"vet", "./..."}, {"test", "-count=1", "./..."}} {
 		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return false, "go " + args[0] + " failed: " + tail(string(out), 3000)
