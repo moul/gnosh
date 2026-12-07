@@ -155,6 +155,45 @@ func scanJS(src string) error {
 
 var errTemplateExpr = fmt.Errorf("template expression")
 
+// The Evolution view is wired in: first in the sidebar, the default page when
+// the loop is on, owner-only POSTs, a pulse that respects reduced motion, and
+// no em dash in its text.
+func TestEvolutionAssets(t *testing.T) {
+	read := func(name string) string {
+		b, err := assets.ReadFile("assets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if !strings.Contains(read("views.js"), `["Workspace",[["evolution","Evolution","loop"]`) {
+		t.Error("Evolution is not the first entry of the sidebar")
+	}
+	js := read("evolution.js")
+	for _, want := range []string{
+		`getJSON("/console/v1/evolution")`, `"/console/v1/directives"`, `"/console/v1/evolution/promote"`,
+		`"/console/v1/evolution/screens/"`, `status?.role==="admin"`, `ev?.on&&bare()`, `location.replace(hash("evolution"))`,
+		"Add a prompt", "Promote the tip", "start a round with swarm-selfloop",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("evolution.js lacks %s", want)
+		}
+	}
+	if !regexp.MustCompile(`(?s)prefers-reduced-motion:reduce\)\{\.evo-stage\.latest\{animation:none`).MatchString(read("project.css")) {
+		t.Error("the loop pulse ignores prefers-reduced-motion")
+	}
+	page, err := page(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page, "function evolutionView()") {
+		t.Error("evolution.js is not in the page")
+	}
+	if strings.ContainsRune(js, '—') {
+		t.Error("evolution.js has an em dash")
+	}
+}
+
 func TestScriptAssetsAreBalanced(t *testing.T) {
 	names := map[string]string{}
 	decl := regexp.MustCompile(`(?m)^(?:const|let|var|function|async function)\s+([A-Za-z_$][\w$]*)`)

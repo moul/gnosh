@@ -31,7 +31,8 @@ const paths={
   download:'<path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/>', play:'<path d="M7 4v16l13-8z"/>', pause:'<path d="M8 4v16M16 4v16"/>',
   search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', chevron:'<path d="m9 6 6 6-6 6"/>',
   link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-  diff:'<path d="M6 3v12M3 6h6M15 18h6M18 3v18"/>'
+  diff:'<path d="M6 3v12M3 6h6M15 18h6M18 3v18"/>',
+  loop:'<path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/>'
 };
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const icon=(key,size=18)=>`<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[key] || paths.open}</svg>`;
@@ -89,7 +90,7 @@ function readRoute() {
   return parts.length?parts:["live"];
 }
 const navGroups=[
-  ["Workspace",[["overview","Home","overview"],["live","Live","active"],["graph","Graph","graph"],["timeline","Timeline","clock"],["replay","Graph replay","play"]]],
+  ["Workspace",[["evolution","Evolution","loop"],["overview","Home","overview"],["live","Live","active"],["graph","Graph","graph"],["timeline","Timeline","clock"],["replay","Graph replay","play"]]],
   ["Planning",[["roadmap","Objectives","roadmap"],["goals","Goals","goal"],["mission","Missions","mission"],["notes","Notes","book"]]],
   ["Execution",[["attempts","Runs","sessions"],["fleet","Fleet","fleet"],["worker","Workers","worker"],["session","Sessions","session"],["mem","Memory","mem"]]],
   ["Diagnostics",[["versions","Versions","git"],["history","History","history"],["log","Log","log"],["metrics","Metrics","metrics"],["doctor","Doctor","doctor"]]]
