@@ -5,8 +5,10 @@
 // committed on branch integration or reverted. Every step is a loop.* event
 // in the project journal, which the console's Evolution view shows.
 //
-// It opens the project store directly and takes its lock, so the daemon
-// serving that store must be stopped, or the loop must run on a copy.
+// With -data it opens the project store directly and takes its lock, so the
+// daemon serving that store must be stopped, or the loop must run on a copy.
+// With -hub it reads and writes through a running hub's API instead, and
+// takes no lock: the console shows each event as it lands.
 package main
 
 import (
@@ -37,6 +39,10 @@ const (
 type config struct {
 	Data, Repo, Worktree string
 	Project, Engine      string
+	// Hub is unix:<daemon socket> or the console's http(s) URL; it
+	// replaces Data.
+	Hub, HubTokenFile, HubHeader string
+	Title                        string // project title when it is created
 	LLM, Model, Key      string
 	Chromium, Prompt     string
 	Rounds, PerRound     int
@@ -48,7 +54,11 @@ type config struct {
 
 func main() {
 	var cfg config
-	flag.StringVar(&cfg.Data, "data", "", "swarm state directory holding the project store (required)")
+	flag.StringVar(&cfg.Data, "data", "", "swarm state directory holding the project store (this or -hub)")
+	flag.StringVar(&cfg.Hub, "hub", os.Getenv("SWARM_HUB"), "running hub: unix:<daemon socket>, or the console's http(s) URL (defaults to SWARM_HUB)")
+	flag.StringVar(&cfg.HubTokenFile, "hub-token-file", "", "with an http(s) -hub: file holding a bearer token for the authenticating proxy")
+	flag.StringVar(&cfg.HubHeader, "hub-header", "", "with an http(s) -hub: one \"Name: value\" header, e.g. the trusted identity header of a loopback console")
+	flag.StringVar(&cfg.Title, "title", defaultTitle, "project title, used when the project is created")
 	flag.StringVar(&cfg.Project, "project", "dogfood", "project id, created if absent")
 	flag.StringVar(&cfg.Engine, "engine-id", "", "engine id of the store (default: the one it was created with, else sim-v1)")
 	flag.StringVar(&cfg.Repo, "repo", "", "the gnosh repository to improve (required)")
@@ -76,8 +86,10 @@ func main() {
 
 func run(ctx context.Context, cfg config) error {
 	switch {
-	case cfg.Data == "" || cfg.Repo == "" || cfg.Worktree == "":
-		return errors.New("-data, -repo and -worktree are required")
+	case (cfg.Data == "") == (cfg.Hub == ""):
+		return errors.New("exactly one of -data and -hub is required")
+	case cfg.Repo == "" || cfg.Worktree == "":
+		return errors.New("-repo and -worktree are required")
 	case cfg.LLM == "":
 		return errors.New("-llm (or SWARM_LLM_BASE) is required")
 	case !swarm.ValidProject(cfg.Project):
@@ -91,23 +103,30 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.Gate == nil {
 		cfg.Gate = goGate
 	}
-	store, err := openStore(cfg)
+	if cfg.Title == "" {
+		cfg.Title = defaultTitle
+	}
+	be, err := openBackend(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer be.Close()
 	wt, err := ensureWorktree(ctx, cfg.Repo, cfg.Worktree)
 	if err != nil {
 		return err
 	}
-	l := &loop{cfg: cfg, store: store, wt: wt, llm: &client{base: cfg.LLM, model: cfg.Model, key: cfg.Key, http: &http.Client{Timeout: 15 * time.Minute}}}
-	if store.Directives().Charter == nil {
-		if _, err := store.AddDirective("charter", defaultCharter, "selfloop"); err != nil {
+	l := &loop{cfg: cfg, ctx: ctx, be: be, wt: wt, llm: &client{base: cfg.LLM, model: cfg.Model, key: cfg.Key, http: &http.Client{Timeout: 15 * time.Minute}}}
+	ev, err := be.Evolution(ctx)
+	if err != nil {
+		return err
+	}
+	if ev.Directives.Charter == nil {
+		if err := be.AddDirective(ctx, "charter", defaultCharter); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(cfg.Prompt) != "" {
-		if _, err := store.AddDirective("prompt", cfg.Prompt, "selfloop"); err != nil {
+		if err := be.AddDirective(ctx, "prompt", cfg.Prompt); err != nil {
 			return err
 		}
 	}
@@ -116,7 +135,10 @@ func run(ctx context.Context, cfg config) error {
 			return err
 		}
 	}
-	c := store.Evolution().Counters
+	if ev, err = be.Evolution(ctx); err != nil {
+		return err
+	}
+	c := ev.Counters
 	l.logf("done: %d rounds, %d proposed, %d accepted, %d rejected, %d tokens", c.Rounds, c.Proposed, c.Accepted, c.Rejected, c.Tokens)
 	return nil
 }

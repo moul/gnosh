@@ -15,12 +15,13 @@ import (
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
 
-// loop runs rounds against one store and one integration worktree.
+// loop runs rounds against one backend and one integration worktree.
 type loop struct {
-	cfg   config
-	store *swarm.Store
-	wt    string
-	llm   *client
+	cfg config
+	ctx context.Context // the run's context, for the backend calls
+	be  backend
+	wt  string
+	llm *client
 }
 
 func (l *loop) logf(format string, args ...any) {
@@ -44,9 +45,12 @@ type brief struct {
 	Files   []string
 }
 
-// gather reads the proposer's inputs from the store.
-func gather(s *swarm.Store) brief {
-	ev := s.Evolution()
+// gather reads the proposer's inputs from the backend.
+func gather(ctx context.Context, be backend) (brief, error) {
+	ev, err := be.Evolution(ctx)
+	if err != nil {
+		return brief{}, err
+	}
 	d := ev.Directives
 	b := brief{Charter: d.Charter, Prompts: d.Prompts[max(0, len(d.Prompts)-3):]}
 	if d.Charter != nil {
@@ -87,9 +91,8 @@ func gather(s *swarm.Store) brief {
 		}
 		b.Signals = append(b.Signals, hint{Key: fmt.Sprintf("gate-%d", gate.Rev), Text: fmt.Sprintf("the last gate (mission %s) %s: %s", gate.Mission, verdict, clip(gate.Reason, 800)), Cause: autopilot.Cause{Node: "loop/" + gate.Mission, Event: gate.Rev}})
 	}
-	b.Signals = append(b.Signals, doctorHints(s)...)
-	b.Signals = append(b.Signals, attemptHints(s, maxAttemptHints)...)
-	return b
+	b.Signals = append(b.Signals, be.Hints(ctx)...)
+	return b, nil
 }
 
 // maxAttemptHints is how many failed or blocked attempts the proposer reads.
@@ -100,18 +103,7 @@ const maxAttemptHints = 8
 // that need them stay silent rather than red.
 func doctorHints(s *swarm.Store) []hint {
 	_, head := s.Journal(^uint64(0), "", 0)
-	var out []hint
-	for _, c := range s.Doctor(&swarm.Insight{}).Checks {
-		if c.Status != swarm.Red {
-			continue
-		}
-		text := fmt.Sprintf("red doctor check %q: %s", c.Title, clip(c.Detail, 600))
-		if c.Fix != "" {
-			text += " (suggested fix: " + clip(c.Fix, 300) + ")"
-		}
-		out = append(out, hint{Key: "doctor-" + c.ID, Text: text, Cause: autopilot.Cause{Node: "doctor/" + c.ID, Event: head}})
-	}
-	return out
+	return redChecks(s.Doctor(&swarm.Insight{}), head)
 }
 
 // attemptHints are the scheduler's last n failed attempts and blocked
@@ -124,16 +116,9 @@ func attemptHints(s *swarm.Store, n int) []hint {
 	var all []found
 	attempts, _ := s.Attempts(swarm.AttemptFilter{})
 	for _, a := range attempts {
-		if a.Outcome != swarm.OutcomeFailed && a.Outcome != swarm.OutcomeTimedOut {
-			continue
+		if h, ok := attemptHint(a); ok {
+			all = append(all, found{a.EndRev, h})
 		}
-		reason := a.Error
-		if reason == "" {
-			reason = "no reason recorded"
-		}
-		key := fmt.Sprintf("attempt-%s/%s-%d", a.Mission, a.Action, a.N)
-		text := fmt.Sprintf("scheduler attempt %d of %s/%s %s: %s", a.N, a.Mission, a.Action, strings.ReplaceAll(a.Outcome, "_", " "), clip(reason, 500))
-		all = append(all, found{a.EndRev, hint{Key: key, Text: text, Cause: autopilot.Cause{Node: "attempt/" + a.Mission + "/" + a.Action, Event: a.EndRev}}})
 	}
 	// A blocked todo never started an attempt: its reason is on the
 	// journal entry that blocked it.
@@ -270,8 +255,7 @@ func (l *loop) emit(typ string, ev swarm.LoopEvent, origin autopilot.Origin) err
 	ev.Reason = clip(ev.Reason, 7000)
 	ev.Diffstat = clip(ev.Diffstat, 7000)
 	origin.Why = clip(origin.Why, 7000)
-	_, err := l.store.AppendLoop(swarm.LoopEventIn{Type: typ, Origin: origin, LoopEvent: ev})
-	return err
+	return l.be.AppendLoop(l.ctx, swarm.LoopEventIn{Type: typ, Origin: origin, LoopEvent: ev})
 }
 
 // files lists the tracked files under swarm/ in the worktree.
@@ -292,8 +276,15 @@ func (l *loop) files(ctx context.Context) []string {
 
 // round runs one round of the loop.
 func (l *loop) round(ctx context.Context) error {
-	n := l.store.Evolution().Counters.Rounds + 1
-	b := gather(l.store)
+	b, err := gather(ctx, l.be)
+	if err != nil {
+		return err
+	}
+	ev, err := l.be.Evolution(ctx)
+	if err != nil {
+		return err
+	}
+	n := ev.Counters.Rounds + 1
 	b.Files = l.files(ctx)
 	before := l.capture(ctx, fmt.Sprintf("r%d-before.png", n))
 	text, tokens, err := l.llm.chat(ctx, proposerSystem(l.cfg.PerRound), b.prompt())
@@ -525,8 +516,8 @@ func (l *loop) capture(ctx context.Context, name string) string {
 	if l.cfg.Chromium == "" {
 		return ""
 	}
-	path, err := l.store.ScreenPath(name)
-	if err != nil {
+	path := l.be.ScreenPath(name)
+	if path == "" {
 		return ""
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

@@ -298,11 +298,11 @@ func TestProposerReadsFailedAndBlockedAttemptsAndRedDoctorChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(dir, 0o700)
-	if got := gather(s).prompt(); !strings.Contains(got, `[doctor-data-dir] red doctor check "Data directory private": mode 750 (suggested fix: chmod 700`) {
+	if got := gatherT(t, s).prompt(); !strings.Contains(got, `[doctor-data-dir] red doctor check "Data directory private": mode 750 (suggested fix: chmod 700`) {
 		t.Fatalf("the red doctor check is not in the prompt:\n%s", got)
 	}
 	os.Chmod(dir, 0o700)
-	if got := gather(s).prompt(); strings.Contains(got, "[doctor-") {
+	if got := gatherT(t, s).prompt(); strings.Contains(got, "[doctor-") {
 		t.Fatalf("a green doctor still shows:\n%s", got)
 	}
 }
