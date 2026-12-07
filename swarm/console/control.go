@@ -112,6 +112,31 @@ func controlRoutes(mux *http.ServeMux, base string, client *http.Client, get get
 		}
 		forwardControl(w, r, client, "/v1/runs/"+url.PathEscape(key)+"/retry", nil)
 	})
+	// The author of a directive is the proxy identity, never the body.
+	post("/directives", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			http.Error(w, "expected {kind, text}", 400)
+			return
+		}
+		body, _ := json.Marshal(map[string]string{"kind": in.Kind, "text": in.Text, "author": access.resolve(r).Identity})
+		forwardControl(w, r, client, "/v1/directives", bytes.NewReader(body))
+	})
+	for _, route := range []string{"/evolution/events", "/evolution/promote"} {
+		post(route, func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				http.Error(w, "could not read the event", http.StatusBadRequest)
+				return
+			}
+			forwardControl(w, r, client, "/v1"+route, bytes.NewReader(body))
+		})
+	}
 	for _, decision := range []string{"gate/approve", "gate/reject", "human/done"} {
 		post("/"+decision+"/{mission}/{action...}", func(w http.ResponseWriter, r *http.Request) {
 			mission, action := r.PathValue("mission"), r.PathValue("action")

@@ -19,6 +19,7 @@ func API(s *Store, wake func(), in *Insight) http.Handler {
 	}
 	Diagnostics(mux, s, in)
 	graphRoutes(mux, s)
+	evolutionRoutes(mux, s)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		_, err := s.List()
 		reply(w, 200, map[string]string{"status": "ok", "version": "v1"}, err)

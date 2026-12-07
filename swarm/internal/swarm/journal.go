@@ -78,6 +78,11 @@ type JournalEntry struct {
 	Value    *float64 `json:"value,omitempty"`
 	Metric   string   `json:"metric,omitempty"`
 	Version  string   `json:"version,omitempty"` // what produced a score
+	// Directive entries (directive.charter, directive.prompt): the text,
+	// with Author and At.
+	Text string `json:"text,omitempty"`
+	// Loop entries (loop.*): one step of the self-improvement loop.
+	Loop *LoopEvent `json:"loop,omitempty"`
 }
 
 const journalName = "journal.jsonl"

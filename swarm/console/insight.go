@@ -194,6 +194,16 @@ func publicNote(n *swarm.GraphNode) {
 	}
 }
 
+// publicDirectives hides who wrote the charter and the prompts.
+func publicDirectives(d *swarm.Directives) {
+	if d.Charter != nil {
+		d.Charter.Author = ""
+	}
+	for i := range d.Prompts {
+		d.Prompts[i].Author = ""
+	}
+}
+
 func viewerNotes(path string, body []byte) ([]byte, error) {
 	if strings.HasPrefix(path, "/v1/runs/") {
 		return viewerRun(body)
@@ -265,6 +275,20 @@ func viewerNotes(path string, body []byte) ([]byte, error) {
 			}
 		}
 		return json.Marshal(g)
+	case "/v1/directives":
+		var d swarm.Directives
+		if err := json.Unmarshal(body, &d); err != nil {
+			return nil, err
+		}
+		publicDirectives(&d)
+		return json.Marshal(d)
+	case "/v1/evolution":
+		var ev swarm.Evolution
+		if err := json.Unmarshal(body, &ev); err != nil {
+			return nil, err
+		}
+		publicDirectives(&ev.Directives)
+		return json.Marshal(ev)
 	case "/v1/journal":
 		var v struct {
 			Head    uint64               `json:"head"`
@@ -279,6 +303,9 @@ func viewerNotes(path string, body []byte) ([]byte, error) {
 				n := swarm.GraphNode{ID: e.Node, Title: e.Title, Body: e.Body, Links: e.Links, Origin: e.Origin}
 				publicNote(&n)
 				e.Node, e.Title, e.Body, e.Author, e.Links, e.Origin = n.ID, n.Title, n.Body, "", n.Links, n.Origin
+			}
+			if e.Kind == swarm.JournalCharter || e.Kind == swarm.JournalPrompt {
+				e.Author = ""
 			}
 			if e.Kind == swarm.JournalEdgeAdded || e.Kind == swarm.JournalEdgeRemoved {
 				e.Node, e.Target = publicNoteID(e.Node), publicNoteID(e.Target)
@@ -307,6 +334,32 @@ func insightProjectRoutes(mux *http.ServeMux, cfg Config, base string, client *h
 	mux.HandleFunc("GET "+base+"/graph", proxy(fixed("/v1/graph"), "rev"))
 	mux.HandleFunc("GET "+base+"/notes", proxy(fixed("/v1/notes")))
 	mux.HandleFunc("GET "+base+"/goals/{id}/scores", proxy(func(r *http.Request) string { return "/v1/goals/" + url.PathEscape(r.PathValue("id")) + "/scores" }))
+	mux.HandleFunc("GET "+base+"/directives", proxy(fixed("/v1/directives")))
+	mux.HandleFunc("GET "+base+"/evolution", proxy(fixed("/v1/evolution")))
+	mux.HandleFunc("GET "+base+"/evolution/screens/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !swarm.ValidScreen(name) {
+			sendJSON(w, 400, map[string]string{"error": "invalid screenshot name"})
+			return
+		}
+		if client == nil {
+			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "screenshots need a Swarm daemon"})
+			return
+		}
+		body, code, err := get(r.Context(), scope(r, "/v1/evolution/screens/"+url.PathEscape(name)), nil)
+		if err != nil {
+			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "daemon unavailable"})
+			return
+		}
+		if code != http.StatusOK {
+			sendJSON(w, code, map[string]string{"error": "screenshot unavailable"})
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(code)
+		_, _ = w.Write(body)
+	})
 	mux.HandleFunc("GET "+base+"/history", proxy(fixed("/v1/journal"), "after", "limit", "mission", "build"))
 	mux.HandleFunc("GET "+base+"/history/state", proxy(fixed("/v1/journal/state"), "rev"))
 	mux.HandleFunc("GET "+base+"/metrics", proxy(fixed("/v1/metrics")))
