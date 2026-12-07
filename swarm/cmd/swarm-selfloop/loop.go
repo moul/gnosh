@@ -42,6 +42,9 @@ type hint struct {
 type brief struct {
 	Charter *swarm.Directive
 	Prompts []swarm.Directive // the last 3, newest last
+	// Steer is the newest prompt when no round has run since it was
+	// added: the round must act on it.
+	Steer   *swarm.Directive
 	Signals []hint
 	Open    []swarm.LoopMission
 	Done    []swarm.LoopMission // integrated, the last 20
@@ -64,9 +67,13 @@ func gather(ctx context.Context, be backend) (brief, error) {
 	}
 	last := map[string]uint64{} // mission -> its last event
 	var gate *swarm.LoopStep
+	var lastRound uint64
 	for i, st := range ev.Timeline {
 		if st.Mission != "" {
 			last[st.Mission] = st.Rev
+		}
+		if st.Type == swarm.LoopRound {
+			lastRound = st.Rev
 		}
 		if st.Type == swarm.LoopGate {
 			gate = &ev.Timeline[i]
@@ -84,6 +91,9 @@ func gather(ctx context.Context, be backend) (brief, error) {
 		}
 	}
 	b.Done = b.Done[max(0, len(b.Done)-20):]
+	if n := len(b.Prompts); n > 0 && b.Prompts[n-1].Rev > lastRound {
+		b.Steer = &b.Prompts[n-1]
+	}
 	for _, m := range rejected[max(0, len(rejected)-5):] {
 		b.Signals = append(b.Signals, hint{Key: "rejected-" + m.ID, Text: fmt.Sprintf("mission %q was rejected: %s", m.Title, clip(m.Reason, 600)), Cause: autopilot.Cause{Node: "loop/" + m.ID, Event: last[m.ID]}})
 	}
@@ -260,6 +270,9 @@ func (b brief) prompt() string {
 			fmt.Fprintf(&w, "- %s\n", p.Text)
 		}
 		w.WriteString("\n")
+	}
+	if b.Steer != nil {
+		fmt.Fprintf(&w, "## New owner prompt: act on it in this round\n[prompt-%d] %s\nThe owner added this since the last round. Your FIRST mission MUST do what it asks, as one small edit, and cite \"prompt-%d\" as its cause.\n\n", b.Steer.Rev, b.Steer.Text, b.Steer.Rev)
 	}
 	w.WriteString("## Signals: cite one key as the cause of each mission\n")
 	w.WriteString("Red doctor checks (doctor-*) and failed or blocked scheduler attempts (attempt-*, blocked-*) are reliability problems: a mission that fixes their cause in the swarm code may cite them.\n")

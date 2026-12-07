@@ -97,7 +97,7 @@ func TestHubModeWritesThroughTheAPIWithoutTheLock(t *testing.T) {
 	if ev.Counters.Rounds != 2 || ev.Counters.Proposed != 2 || ev.Counters.Rejected != 1 || len(ev.Directives.Prompts) != 1 || ev.Directives.Prompts[0].Author != "loop" {
 		t.Fatalf("after the console round: %+v %+v", ev.Counters, ev.Directives)
 	}
-	if p := h.llm.proposer[1]; !strings.Contains(p, "Rename things.") || !strings.Contains(p, "Greet louder") {
+	if p := h.llm.proposer[1]; !strings.Contains(p, "## New owner prompt: act on it in this round\n[prompt-") || !strings.Contains(p, "Rename things.") || !strings.Contains(p, "Greet louder") {
 		t.Fatalf("the second proposer prompt lacks the prompt or the integrated mission:\n%s", p)
 	}
 }
