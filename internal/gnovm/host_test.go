@@ -11,6 +11,7 @@ package gnovm
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -308,6 +309,66 @@ func TestDefaultBudgetFitsStdlibAndVM(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, list.BaseBytes)
 	require.LessOrEqual(t, list.Used, list.Budget)
+}
+
+// A script that imports a spread of the standard library runs under the
+// default budget, gas and VM memory, both when the host's memory is small
+// and when it cannot be read, and a second VM still fits beside it.
+func TestDefaultBudgetRunsStdlibImports(t *testing.T) {
+	// The base measures process-wide heap growth. Load it without parallel tests.
+	code := `import (
+	"bytes"
+	"encoding/base64"
+	"encoding/csv"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+func summary() string {
+	words := strings.Fields("pear fig apple")
+	sort.Strings(words)
+	n, _ := strconv.Atoi("40")
+	var b bytes.Buffer
+	b.WriteString(hex.EncodeToString([]byte("hi")))
+	b.WriteString(base64.StdEncoding.EncodeToString([]byte("ok")))
+	rows, _ := csv.NewReader(strings.NewReader("a,b\n")).ReadAll()
+	ok := regexp.MustCompile("^[a-z]+$").MatchString(words[0])
+	d := time.Duration(n) * time.Second
+	return fmt.Sprintf("%s %d %s %d %v %d %v %s %v", strings.Join(words, ","), n+2, b.String(), len(rows[0]),
+		ok, utf8.RuneCountInString("héllo"), math.Sqrt(16), d, errors.New("e"))
+}`
+	want := `"apple,fig,pear 42 6869b2s= 2 true 5 4 40s e"`
+	for _, tc := range []struct {
+		name  string
+		probe func() (HostMemory, error)
+	}{
+		{"small host", func() (HostMemory, error) { return HostMemory{Total: 2 << 30, Available: 736 << 20}, nil }},
+		{"unreadable host memory", func() (HostMemory, error) { return HostMemory{}, errors.New("no probe") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := NewHost(Options{Dir: t.TempDir(), Client: NewClientID(), Probe: tc.probe})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = h.Close() })
+			res := run(t, h, "", code+"\nsummary()")
+			require.Equal(t, want, res.Value)
+			require.Less(t, res.Gas, res.GasLimit)
+			_, _, err = h.New(context.Background(), NewRequest{Project: "/proj", Session: "s1", Name: "second"})
+			require.NoError(t, err)
+			require.Equal(t, "3", run(t, h, "second", `import "strings"
+len(strings.Repeat("a", 3))`).Value)
+			list, err := h.List("/proj")
+			require.NoError(t, err)
+			require.LessOrEqual(t, list.Used, list.Budget)
+		})
+	}
 }
 
 func TestBudgetEvictsLeastRecentlyUsed(t *testing.T) {
