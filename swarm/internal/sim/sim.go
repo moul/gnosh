@@ -53,6 +53,9 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 	dir := filepath.Join(j.Control, j.Key)
 	receipt := filepath.Join(dir, "receipt.json")
 	r, err := read(receipt)
+	if err == nil && r.Status != swarm.Succeeded && r.Status != swarm.Failed {
+		return reap(dir, receipt, r)
+	}
 	if verb == "inspect" || !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}
@@ -82,6 +85,32 @@ func call(verb string, j swarm.Job) (swarm.Report, error) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return r, errors.New("simulator has not acknowledged the session")
+}
+
+// reap settles a receipt that still says running. The worker holds
+// worker.lock for as long as it lives, so a free lock means it died (killed,
+// host restarted, or an error after the first receipt) without writing its
+// final report. Without this the receipt says running forever and the todo
+// keeps its lease with no process behind it.
+func reap(dir, receipt string, r swarm.Report) (swarm.Report, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, "worker.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return r, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return r, nil // the worker is alive
+		}
+		return r, err
+	}
+	// The worker may have finished between the first read and the lock.
+	if r, err = read(receipt); err != nil || r.Status == swarm.Succeeded || r.Status == swarm.Failed {
+		return r, err
+	}
+	r.Status = swarm.Failed
+	r.Error = "simulator worker exited without a final report"
+	return r, driver.Write(receipt, r)
 }
 
 func work(dir, key, label string, attempt int) error {
