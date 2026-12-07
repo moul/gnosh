@@ -204,6 +204,28 @@ func TestEditorRejectionRevertsAndFeedsTheNextRound(t *testing.T) {
 	}
 }
 
+func TestIntegratedWorkIsShownAndNotProposedAgain(t *testing.T) {
+	greet := `{"missions":[{"id":"greet","title":"Greet louder","cause":"charter","why":"short","file":"swarm/hello/hello.go","goal":"say hello"}]}`
+	h := newHarness(t, greet, strings.Replace(greet, `"id":"greet"`, `"id":"greet-v2"`, 1))
+	h.cfg.Rounds = 2
+	if err := run(t.Context(), h.cfg); err != nil {
+		t.Fatal(err)
+	}
+	second := h.llm.proposer[1]
+	for _, want := range []string{"Already integrated: do NOT propose", "m1-greet: Greet louder", "hello.go | 2"} {
+		if !strings.Contains(second, want) {
+			t.Fatalf("second proposer prompt lacks %q:\n%s", want, second)
+		}
+	}
+	ev := h.open(t).Evolution()
+	if c := ev.Counters; c.Proposed != 1 || c.Accepted != 1 || c.Rounds != 2 {
+		t.Fatalf("the integrated title came back: %+v", c)
+	}
+	if _, ok := ev.Mission("m2-greet-v2"); ok {
+		t.Fatal("m2-greet-v2 was proposed")
+	}
+}
+
 func TestDecodeJSONAndMissionID(t *testing.T) {
 	var v struct{ A int }
 	if err := decodeJSON("<think>{\"A\":1}</think>sure: ```json\n{\"A\":2}\n```", &v); err != nil || v.A != 2 {

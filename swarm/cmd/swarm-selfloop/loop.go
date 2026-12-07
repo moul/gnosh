@@ -39,6 +39,7 @@ type brief struct {
 	Prompts []swarm.Directive // the last 3, newest last
 	Signals []hint
 	Open    []swarm.LoopMission
+	Done    []swarm.LoopMission // integrated, the last 20
 	Files   []string
 }
 
@@ -68,10 +69,13 @@ func gather(s *swarm.Store) brief {
 		switch {
 		case m.Stage == "rejected":
 			rejected = append(rejected, m)
+		case m.Stage == "integrated":
+			b.Done = append(b.Done, m)
 		case m.Open():
 			b.Open = append(b.Open, m)
 		}
 	}
+	b.Done = b.Done[max(0, len(b.Done)-20):]
 	for _, m := range rejected[max(0, len(rejected)-5):] {
 		b.Signals = append(b.Signals, hint{Key: "rejected-" + m.ID, Text: fmt.Sprintf("mission %q was rejected: %s", m.Title, clip(m.Reason, 600)), Cause: autopilot.Cause{Node: "loop/" + m.ID, Event: last[m.ID]}})
 	}
@@ -89,6 +93,7 @@ func gather(s *swarm.Store) brief {
 func proposerSystem(n int) string {
 	return fmt.Sprintf(`You are the proposer of a self-improvement loop for the swarm module of gnosh, written in Go, with a web console under swarm/console/assets.
 Propose at most %d missions. Each mission must be ONE small, safe edit to ONE existing file under swarm/, that keeps go vet and go test green.
+Never repeat an open or an already integrated mission: the store refuses a known title, so propose something new.
 Answer with JSON only, no prose:
 {"missions":[{"id":"short-kebab-case-id","title":"imperative title","cause":"the key of the signal that motivates it","why":"why it matters","file":"swarm/path/to/file","goal":"what exactly to change"}]}`, n)
 }
@@ -114,6 +119,17 @@ func (b brief) prompt() string {
 		w.WriteString("\n## Open missions: do not propose them again\n")
 		for _, m := range b.Open {
 			fmt.Fprintf(&w, "- %s: %s\n", m.ID, m.Title)
+		}
+	}
+	if len(b.Done) > 0 {
+		w.WriteString("\n## Already integrated: do NOT propose any of these again, nor the same change under another title or id\n")
+		for _, m := range b.Done {
+			fmt.Fprintf(&w, "- %s: %s\n", m.ID, m.Title)
+			if m.Diffstat != "" {
+				for _, line := range strings.Split(clip(m.Diffstat, 400), "\n") {
+					fmt.Fprintf(&w, "    %s\n", strings.TrimSpace(line))
+				}
+			}
 		}
 	}
 	if len(b.Files) > 0 {

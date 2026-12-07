@@ -175,15 +175,22 @@ func (ev *Evolution) Mission(id string) (LoopMission, bool) {
 func normTitle(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 
 // duplicateOf reports why a proposal of id and title repeats an earlier
-// one: its id was used before, or an open mission has the same title.
+// one: its id was used before, or an open or integrated mission has the
+// same title. A rejected mission's title may be proposed again.
 func (ev *Evolution) duplicateOf(id, title string) (string, bool) {
 	if m, ok := ev.Mission(id); ok {
 		return fmt.Sprintf("mission id %s was already proposed (round %d, %s)", id, m.Round, m.Stage), true
 	}
 	want := normTitle(title)
 	for _, m := range ev.Missions {
-		if m.Open() && normTitle(m.Title) == want {
+		if normTitle(m.Title) != want {
+			continue
+		}
+		switch {
+		case m.Open():
 			return fmt.Sprintf("open mission %s already has the title %q", m.ID, m.Title), true
+		case m.Stage == "integrated":
+			return fmt.Sprintf("mission %s with the title %q was already integrated as %s", m.ID, m.Title, m.Commit), true
 		}
 	}
 	return "", false
