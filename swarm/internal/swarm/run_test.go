@@ -75,6 +75,48 @@ func TestRunAPI(t *testing.T) {
 	}
 }
 
+// A session blocked on a question or an approval reads as waiting (needs
+// input) on the run and live endpoints the console draws, never as running.
+func TestRunAPIShowsWaitingSession(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "store"))
+	defer s.Close()
+	if _, _, err := s.Create("work", Definition{Actions: []ActionSpec{{ID: "build", Kind: "gnosh", Prompt: "Build"}}}); err != nil {
+		t.Fatal(err)
+	}
+	advance(t, s, "work", "build", Starting, "")
+	advance(t, s, "work", "build", Running, "session")
+	advance(t, s, "work", "build", Waiting, "session")
+	m, _ := s.Get("work")
+	key := m.Actions[0].RunKey
+	api := UnixAPI(s, nil, &Insight{})
+	get := func(path string, v any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), v) != nil {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	var d RunDetail
+	get("/v1/runs/"+key, &d)
+	if d.Attempt.Outcome != Waiting || d.Attempt.EndedAt != nil || d.Attempt.Session != "session" {
+		t.Fatalf("run detail: %+v", d.Attempt)
+	}
+	var window LiveWindow
+	get("/v1/live", &window)
+	if len(window.Runs) != 1 || window.Runs[0].Outcome != Waiting || window.Runs[0].EndedAt != nil {
+		t.Fatalf("live window: %+v", window)
+	}
+	if m.Status != Running && m.Status != Waiting {
+		t.Fatalf("mission with a waiting todo is not active: %q", m.Status)
+	}
+	advance(t, s, "work", "build", Running, "session")
+	get("/v1/runs/"+key, &d)
+	if d.Attempt.Outcome != OutcomeRunning {
+		t.Fatalf("answered session: %+v", d.Attempt)
+	}
+}
+
 func TestLiveWindowAPI(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "store"))
 	defer s.Close()
