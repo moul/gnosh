@@ -1,0 +1,213 @@
+// Command swarm-selfloop runs the swarm's self-improvement loop: each round
+// a proposer reads the project's charter, prompts and signals and proposes
+// missions; each mission becomes one search and replace edit in an
+// integration worktree, passes a gate (go vet and go test), a review, and is
+// committed on branch integration or reverted. Every step is a loop.* event
+// in the project journal, which the console's Evolution view shows.
+//
+// It opens the project store directly and takes its lock, so the daemon
+// serving that store must be stopped, or the loop must run on a copy.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
+)
+
+const (
+	defaultTitle   = "Dogfood: the swarm improves itself"
+	defaultCharter = "Improve the swarm console and the reliability of the swarm: make what the console shows true, clear and actionable, and make failures visible and recoverable. Prefer small, safe, testable edits."
+)
+
+// config is one invocation of the loop.
+type config struct {
+	Data, Repo, Worktree string
+	Project, Engine      string
+	LLM, Model, Key      string
+	Chromium, Prompt     string
+	Rounds, PerRound     int
+	// Gate runs the checks in dir (the worktree's swarm directory); nil
+	// runs go vet and go test.
+	Gate func(ctx context.Context, dir string) (bool, string)
+	Log  io.Writer
+}
+
+func main() {
+	var cfg config
+	flag.StringVar(&cfg.Data, "data", "", "swarm state directory holding the project store (required)")
+	flag.StringVar(&cfg.Project, "project", "dogfood", "project id, created if absent")
+	flag.StringVar(&cfg.Engine, "engine-id", "", "engine id of the store (default: the one it was created with, else sim-v1)")
+	flag.StringVar(&cfg.Repo, "repo", "", "the gnosh repository to improve (required)")
+	flag.StringVar(&cfg.Worktree, "worktree", "", "integration worktree, created on branch integration from the repo HEAD if absent (required)")
+	flag.StringVar(&cfg.LLM, "llm", os.Getenv("SWARM_LLM_BASE"), "OpenAI-compatible base URL, e.g. https://host/v1 (defaults to SWARM_LLM_BASE)")
+	flag.StringVar(&cfg.Model, "model", "qwen3.8-flash-next", "model id")
+	flag.IntVar(&cfg.Rounds, "rounds", 1, "rounds to run")
+	flag.IntVar(&cfg.PerRound, "per-round", 2, "most missions proposed per round")
+	flag.StringVar(&cfg.Chromium, "chromium", "", "headless chromium for before and after screenshots (empty disables them)")
+	flag.StringVar(&cfg.Prompt, "prompt", "", "if set, recorded as an owner prompt before round 1")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "swarm-selfloop: unexpected argument %q\n", flag.Arg(0))
+		os.Exit(2)
+	}
+	cfg.Key = os.Getenv("SWARM_LLM_KEY")
+	cfg.Log = os.Stderr
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "swarm-selfloop:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cfg config) error {
+	switch {
+	case cfg.Data == "" || cfg.Repo == "" || cfg.Worktree == "":
+		return errors.New("-data, -repo and -worktree are required")
+	case cfg.LLM == "":
+		return errors.New("-llm (or SWARM_LLM_BASE) is required")
+	case !swarm.ValidProject(cfg.Project):
+		return fmt.Errorf("invalid project id %q", cfg.Project)
+	case cfg.Rounds < 1 || cfg.PerRound < 1:
+		return errors.New("-rounds and -per-round must be at least 1")
+	}
+	if cfg.Log == nil {
+		cfg.Log = io.Discard
+	}
+	if cfg.Gate == nil {
+		cfg.Gate = goGate
+	}
+	store, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	wt, err := ensureWorktree(ctx, cfg.Repo, cfg.Worktree)
+	if err != nil {
+		return err
+	}
+	l := &loop{cfg: cfg, store: store, wt: wt, llm: &client{base: cfg.LLM, model: cfg.Model, key: cfg.Key, http: &http.Client{Timeout: 15 * time.Minute}}}
+	if store.Directives().Charter == nil {
+		if _, err := store.AddDirective("charter", defaultCharter, "selfloop"); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(cfg.Prompt) != "" {
+		if _, err := store.AddDirective("prompt", cfg.Prompt, "selfloop"); err != nil {
+			return err
+		}
+	}
+	for i := 0; i < cfg.Rounds; i++ {
+		if err := l.round(ctx); err != nil {
+			return err
+		}
+	}
+	c := store.Evolution().Counters
+	l.logf("done: %d rounds, %d proposed, %d accepted, %d rejected, %d tokens", c.Rounds, c.Proposed, c.Accepted, c.Rejected, c.Tokens)
+	return nil
+}
+
+// openStore opens the project's store, creating the project if absent.
+func openStore(cfg config) (*swarm.Store, error) {
+	root, err := filepath.Abs(cfg.Data)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := swarm.MigrateLegacy(root); err != nil {
+		return nil, err
+	}
+	if _, err := swarm.EnsureProject(root, cfg.Project, defaultTitle); err != nil {
+		return nil, err
+	}
+	dir := swarm.ProjectDir(root, cfg.Project)
+	engine := cfg.Engine
+	if engine == "" {
+		engine = "sim-v1"
+		var s struct {
+			Engine string `json:"engine"`
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil && json.Unmarshal(b, &s) == nil && s.Engine != "" {
+			engine = s.Engine
+		}
+	}
+	return swarm.Open(dir, engine)
+}
+
+// git runs git in dir and returns its trimmed output.
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=swarm-selfloop", "GIT_AUTHOR_EMAIL=selfloop@localhost",
+		"GIT_COMMITTER_NAME=swarm-selfloop", "GIT_COMMITTER_EMAIL=selfloop@localhost")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, clip(strings.TrimSpace(string(out)), 2000))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ensureWorktree returns the absolute path of the integration worktree,
+// adding it from the repo HEAD if absent. It must be on branch integration
+// and clean.
+func ensureWorktree(ctx context.Context, repo, path string) (string, error) {
+	repo, err := filepath.Abs(repo)
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if _, err := git(ctx, repo, "worktree", "add", "-B", "integration", path, "HEAD"); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	branch, err := git(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if branch != "integration" {
+		return "", fmt.Errorf("worktree %s is on branch %q, not integration", path, branch)
+	}
+	status, err := git(ctx, path, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if status != "" {
+		return "", fmt.Errorf("worktree %s has uncommitted changes", path)
+	}
+	if _, err := os.Stat(filepath.Join(path, "swarm")); err != nil {
+		return "", fmt.Errorf("worktree %s has no swarm directory: %w", path, err)
+	}
+	return path, nil
+}
+
+// goGate runs go vet and go test in dir.
+func goGate(ctx context.Context, dir string) (bool, string) {
+	for _, args := range [][]string{{"vet", "./..."}, {"test", "-count=1", "./..."}} {
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return false, "go " + args[0] + " failed: " + tail(string(out), 3000)
+		}
+	}
+	return true, "go vet and go test passed"
+}

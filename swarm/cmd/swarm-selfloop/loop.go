@@ -1,0 +1,459 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
+	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
+)
+
+// loop runs rounds against one store and one integration worktree.
+type loop struct {
+	cfg   config
+	store *swarm.Store
+	wt    string
+	llm   *client
+}
+
+func (l *loop) logf(format string, args ...any) {
+	fmt.Fprintf(l.cfg.Log, "selfloop: "+format+"\n", args...)
+}
+
+// hint is one signal the proposer may cite as the cause of a mission.
+type hint struct {
+	Key   string
+	Text  string
+	Cause autopilot.Cause
+}
+
+// brief is what the proposer reads.
+type brief struct {
+	Charter *swarm.Directive
+	Prompts []swarm.Directive // the last 3, newest last
+	Signals []hint
+	Open    []swarm.LoopMission
+	Files   []string
+}
+
+// gather reads the proposer's inputs from the store.
+func gather(s *swarm.Store) brief {
+	ev := s.Evolution()
+	d := ev.Directives
+	b := brief{Charter: d.Charter, Prompts: d.Prompts[max(0, len(d.Prompts)-3):]}
+	if d.Charter != nil {
+		b.Signals = append(b.Signals, hint{Key: "charter", Text: "the charter", Cause: autopilot.Cause{Node: "directive/charter", Event: d.Charter.Rev}})
+	}
+	for _, p := range b.Prompts {
+		b.Signals = append(b.Signals, hint{Key: fmt.Sprintf("prompt-%d", p.Rev), Text: "owner prompt: " + clip(p.Text, 600), Cause: autopilot.Cause{Node: "directive/prompt", Event: p.Rev}})
+	}
+	last := map[string]uint64{} // mission -> its last event
+	var gate *swarm.LoopStep
+	for i, st := range ev.Timeline {
+		if st.Mission != "" {
+			last[st.Mission] = st.Rev
+		}
+		if st.Type == swarm.LoopGate {
+			gate = &ev.Timeline[i]
+		}
+	}
+	var rejected []swarm.LoopMission
+	for _, m := range ev.Missions {
+		switch {
+		case m.Stage == "rejected":
+			rejected = append(rejected, m)
+		case m.Open():
+			b.Open = append(b.Open, m)
+		}
+	}
+	for _, m := range rejected[max(0, len(rejected)-5):] {
+		b.Signals = append(b.Signals, hint{Key: "rejected-" + m.ID, Text: fmt.Sprintf("mission %q was rejected: %s", m.Title, clip(m.Reason, 600)), Cause: autopilot.Cause{Node: "loop/" + m.ID, Event: last[m.ID]}})
+	}
+	if gate != nil {
+		verdict := "failed"
+		if gate.Pass != nil && *gate.Pass {
+			verdict = "passed"
+		}
+		b.Signals = append(b.Signals, hint{Key: fmt.Sprintf("gate-%d", gate.Rev), Text: fmt.Sprintf("the last gate (mission %s) %s: %s", gate.Mission, verdict, clip(gate.Reason, 800)), Cause: autopilot.Cause{Node: "loop/" + gate.Mission, Event: gate.Rev}})
+	}
+	return b
+}
+
+// proposerSystem is the proposer's role.
+func proposerSystem(n int) string {
+	return fmt.Sprintf(`You are the proposer of a self-improvement loop for the swarm module of gnosh, written in Go, with a web console under swarm/console/assets.
+Propose at most %d missions. Each mission must be ONE small, safe edit to ONE existing file under swarm/, that keeps go vet and go test green.
+Answer with JSON only, no prose:
+{"missions":[{"id":"short-kebab-case-id","title":"imperative title","cause":"the key of the signal that motivates it","why":"why it matters","file":"swarm/path/to/file","goal":"what exactly to change"}]}`, n)
+}
+
+// prompt renders the proposer's user message.
+func (b brief) prompt() string {
+	var w strings.Builder
+	if b.Charter != nil {
+		fmt.Fprintf(&w, "## Charter\n%s\n\n", b.Charter.Text)
+	}
+	if len(b.Prompts) > 0 {
+		w.WriteString("## Owner prompts (newest last)\n")
+		for _, p := range b.Prompts {
+			fmt.Fprintf(&w, "- %s\n", p.Text)
+		}
+		w.WriteString("\n")
+	}
+	w.WriteString("## Signals: cite one key as the cause of each mission\n")
+	for _, s := range b.Signals {
+		fmt.Fprintf(&w, "- [%s] %s\n", s.Key, s.Text)
+	}
+	if len(b.Open) > 0 {
+		w.WriteString("\n## Open missions: do not propose them again\n")
+		for _, m := range b.Open {
+			fmt.Fprintf(&w, "- %s: %s\n", m.ID, m.Title)
+		}
+	}
+	if len(b.Files) > 0 {
+		w.WriteString("\n## Files under swarm/\n")
+		w.WriteString(strings.Join(b.Files, "\n"))
+		w.WriteString("\n")
+	}
+	return w.String()
+}
+
+// cause maps the key the proposer cited to its cause, defaulting to the
+// newest prompt, else the charter.
+func (b brief) cause(key string) autopilot.Cause {
+	key = strings.Trim(strings.TrimSpace(key), "[]")
+	for _, s := range b.Signals {
+		if s.Key == key {
+			return s.Cause
+		}
+	}
+	if n := len(b.Prompts); n > 0 {
+		return autopilot.Cause{Node: "directive/prompt", Event: b.Prompts[n-1].Rev}
+	}
+	if b.Charter != nil {
+		return autopilot.Cause{Node: "directive/charter", Event: b.Charter.Rev}
+	}
+	return autopilot.Cause{Node: "operator"}
+}
+
+// proposal is one mission as the proposer wrote it.
+type proposal struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Cause string `json:"cause"`
+	Why   string `json:"why"`
+	File  string `json:"file"`
+	Goal  string `json:"goal"`
+}
+
+var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+// missionID makes a mission id from the proposer's, prefixed by the round.
+func missionID(round int, raw, title string) string {
+	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(raw), "-"), "-")
+	if slug == "" {
+		slug = strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	}
+	if len(slug) > 60 {
+		slug = strings.Trim(slug[:60], "-")
+	}
+	if slug == "" {
+		slug = "mission"
+	}
+	return fmt.Sprintf("m%d-%s", round, slug)
+}
+
+// emit appends a loop event; a conflict is returned as is.
+func (l *loop) emit(typ string, ev swarm.LoopEvent, origin autopilot.Origin) error {
+	ev.Title = clip(ev.Title, 190)
+	ev.Reason = clip(ev.Reason, 7000)
+	ev.Diffstat = clip(ev.Diffstat, 7000)
+	origin.Why = clip(origin.Why, 7000)
+	_, err := l.store.AppendLoop(swarm.LoopEventIn{Type: typ, Origin: origin, LoopEvent: ev})
+	return err
+}
+
+// files lists the tracked files under swarm/ in the worktree.
+func (l *loop) files(ctx context.Context) []string {
+	out, err := git(ctx, l.wt, "ls-files", "--", "swarm")
+	if err != nil || out == "" {
+		return nil
+	}
+	var keep []string
+	for _, f := range strings.Split(out, "\n") {
+		if strings.Contains(f, "/testdata/") {
+			continue
+		}
+		keep = append(keep, f)
+	}
+	return keep[:min(len(keep), 400)]
+}
+
+// round runs one round of the loop.
+func (l *loop) round(ctx context.Context) error {
+	n := l.store.Evolution().Counters.Rounds + 1
+	b := gather(l.store)
+	b.Files = l.files(ctx)
+	before := l.capture(ctx, fmt.Sprintf("r%d-before.png", n))
+	text, tokens, err := l.llm.chat(ctx, proposerSystem(l.cfg.PerRound), b.prompt())
+	var out struct {
+		Missions []proposal `json:"missions"`
+	}
+	if err == nil {
+		if derr := decodeJSON(text, &out); derr != nil {
+			var list []proposal
+			if decodeJSON(text, &list) == nil {
+				out.Missions = list
+			} else {
+				err = fmt.Errorf("proposer answer: %w", derr)
+			}
+		}
+	}
+	reason := fmt.Sprintf("proposer returned %d missions", len(out.Missions))
+	if err != nil {
+		reason = "proposer failed: " + err.Error()
+	}
+	if aerr := l.emit(swarm.LoopRound, swarm.LoopEvent{Round: n, Tokens: tokens, Reason: reason}, autopilot.Origin{Why: fmt.Sprintf("Round %d of the self-improvement loop.", n)}); aerr != nil {
+		return aerr
+	}
+	l.logf("round %d: %s (%d tokens)", n, reason, tokens)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	integrated := 0
+	for _, p := range out.Missions[:min(len(out.Missions), l.cfg.PerRound)] {
+		if strings.TrimSpace(p.Title) == "" {
+			l.logf("round %d: skipped a proposal with no title", n)
+			continue
+		}
+		id := missionID(n, p.ID, p.Title)
+		why := strings.TrimSpace(p.Why)
+		if why == "" {
+			why = p.Goal
+		}
+		if why == "" {
+			why = "Proposed by the loop."
+		}
+		c := b.cause(p.Cause)
+		err := l.emit(swarm.LoopProposed, swarm.LoopEvent{Round: n, Mission: id, Title: p.Title}, autopilot.Origin{CausedBy: &c, Why: why})
+		if errors.Is(err, swarm.ErrConflict) {
+			l.logf("round %d: %s skipped as a duplicate: %v", n, id, err)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		l.logf("round %d: proposed %s: %s", n, id, p.Title)
+		ok, err := l.mission(ctx, n, id, p)
+		if err != nil {
+			return err
+		}
+		if ok {
+			integrated++
+		}
+	}
+	if integrated > 0 && before != "" {
+		if after := l.capture(ctx, fmt.Sprintf("r%d-after.png", n)); after != "" {
+			if err := l.emit(swarm.LoopScreenshots, swarm.LoopEvent{Round: n, Before: before, After: after}, autopilot.Origin{Why: "Console before and after the round."}); err != nil {
+				l.logf("round %d: screenshots not recorded: %v", n, err)
+			}
+		}
+	}
+	return nil
+}
+
+// edit is one search and replace edit.
+type edit struct {
+	File    string `json:"file"`
+	Search  string `json:"search"`
+	Replace string `json:"replace"`
+}
+
+const editorSystem = `You are the editor of a self-improvement loop for the swarm module of gnosh (Go). Turn the mission into ONE search and replace edit of the given file.
+The search text must be copied exactly from the file, including whitespace, and must occur exactly once. Keep the edit small, and keep go vet and go test green.
+Answer with JSON only: {"file":"swarm/path","search":"exact text","replace":"new text"}`
+
+const reviewerSystem = `You are the reviewer of a self-improvement loop for the swarm module of gnosh (Go). Read the mission and its diff. Accept only a correct, safe change that does what the mission says.
+Answer with JSON only: {"verdict":"accept or reject","reason":"one or two sentences"}`
+
+// swarmPath validates a file the model named: relative, under swarm/.
+func swarmPath(file string) (string, bool) {
+	f := filepath.ToSlash(filepath.Clean(strings.TrimSpace(file)))
+	if f == "" || filepath.IsAbs(f) || strings.Contains(f, "..") || !strings.HasPrefix(f, "swarm/") {
+		return "", false
+	}
+	return f, true
+}
+
+// mission runs, gates, reviews and integrates or rejects one proposed
+// mission. It reports whether the mission was integrated.
+func (l *loop) mission(ctx context.Context, round int, id string, p proposal) (bool, error) {
+	step := func(typ string, ev swarm.LoopEvent) error {
+		ev.Round, ev.Mission = round, id
+		return l.emit(typ, ev, autopilot.Origin{})
+	}
+	reject := func(reason string) (bool, error) {
+		if _, err := git(ctx, l.wt, "checkout", "--", "."); err != nil {
+			return false, err
+		}
+		l.logf("round %d: %s rejected: %s", round, id, reason)
+		return false, step(swarm.LoopRejected, swarm.LoopEvent{Reason: reason})
+	}
+	file, ok := swarmPath(p.File)
+	var content []byte
+	if ok {
+		var err error
+		if content, err = os.ReadFile(filepath.Join(l.wt, file)); err != nil {
+			ok = false
+		}
+	}
+	if !ok {
+		return reject(fmt.Sprintf("the proposed file %q is not an existing file under swarm/", p.File))
+	}
+
+	// Run: one search and replace edit.
+	user := fmt.Sprintf("## Mission\nTitle: %s\nWhy: %s\nGoal: %s\n\n## File %s\n```\n%s\n```\n", p.Title, p.Why, p.Goal, file, clip(string(content), 48<<10))
+	text, tokens, err := l.llm.chat(ctx, editorSystem, user)
+	var e edit
+	if err == nil {
+		err = decodeJSON(text, &e)
+	}
+	if serr := step(swarm.LoopRun, swarm.LoopEvent{Tokens: tokens, Reason: "edit of " + file}); serr != nil {
+		return false, serr
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return reject("the run produced no edit: " + err.Error())
+	}
+	target, ok := swarmPath(e.File)
+	if !ok {
+		return reject(fmt.Sprintf("the edit names %q, not a file under swarm/", e.File))
+	}
+	path := filepath.Join(l.wt, target)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return reject(fmt.Sprintf("the edit names %s, which does not exist", target))
+	}
+	orig, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if e.Search == "" || e.Search == e.Replace {
+		return reject("the edit is empty or changes nothing")
+	}
+	if c := strings.Count(string(orig), e.Search); c != 1 {
+		return reject(fmt.Sprintf("the search text matches %d times in %s, not exactly once", c, target))
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(orig), e.Search, e.Replace, 1)), info.Mode().Perm()); err != nil {
+		return false, err
+	}
+
+	// Gate.
+	pass, detail := l.cfg.Gate(ctx, filepath.Join(l.wt, "swarm"))
+	if ctx.Err() != nil {
+		git(context.Background(), l.wt, "checkout", "--", ".")
+		return false, ctx.Err()
+	}
+	if err := step(swarm.LoopGate, swarm.LoopEvent{Pass: &pass, Reason: detail}); err != nil {
+		return false, err
+	}
+
+	// Review.
+	diff, err := git(ctx, l.wt, "diff")
+	if err != nil {
+		return false, err
+	}
+	gateLine := "passed"
+	if !pass {
+		gateLine = "failed: " + clip(detail, 2000)
+	}
+	user = fmt.Sprintf("## Mission\nTitle: %s\nWhy: %s\nGoal: %s\n\n## Gate\n%s\n\n## Diff\n```diff\n%s\n```\n", p.Title, p.Why, p.Goal, gateLine, clip(diff, 24<<10))
+	text, tokens, err = l.llm.chat(ctx, reviewerSystem, user)
+	var verdict struct {
+		Verdict string `json:"verdict"`
+		Reason  string `json:"reason"`
+	}
+	if err == nil {
+		err = decodeJSON(text, &verdict)
+	}
+	accept := err == nil && strings.EqualFold(strings.TrimSpace(verdict.Verdict), "accept")
+	review := strings.ToLower(strings.TrimSpace(verdict.Verdict)) + ": " + verdict.Reason
+	if err != nil {
+		review = "review failed: " + err.Error()
+	}
+	if serr := step(swarm.LoopReview, swarm.LoopEvent{Tokens: tokens, Reason: review}); serr != nil {
+		return false, serr
+	}
+	switch {
+	case ctx.Err() != nil:
+		git(context.Background(), l.wt, "checkout", "--", ".")
+		return false, ctx.Err()
+	case !pass:
+		return reject("the gate failed: " + clip(detail, 3000))
+	case !accept:
+		return reject("the review rejected it: " + review)
+	}
+
+	// Integrate.
+	if _, err := git(ctx, l.wt, "add", "--", target); err != nil {
+		return false, err
+	}
+	if _, err := git(ctx, l.wt, "commit", "-q", "-m", "selfloop: "+strings.TrimSpace(p.Title)); err != nil {
+		return false, err
+	}
+	commit, err := git(ctx, l.wt, "rev-parse", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	stat, err := git(ctx, l.wt, "diff", "--stat", "HEAD~1", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	l.logf("round %d: %s integrated as %s", round, id, commit[:12])
+	return true, step(swarm.LoopIntegrated, swarm.LoopEvent{Commit: commit, Diffstat: stat})
+}
+
+// capture screenshots the console exported from the worktree, best effort:
+// it returns the screenshot's name, or "" when it could not take one.
+func (l *loop) capture(ctx context.Context, name string) string {
+	if l.cfg.Chromium == "" {
+		return ""
+	}
+	path, err := l.store.ScreenPath(name)
+	if err != nil {
+		return ""
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		l.logf("screenshot %s: %v", name, err)
+		return ""
+	}
+	page := strings.TrimSuffix(path, ".png") + ".html"
+	defer os.Remove(page)
+	export := exec.CommandContext(ctx, "go", "run", "./cmd/swarm-console", "-export", page)
+	export.Dir = filepath.Join(l.wt, "swarm")
+	if out, err := export.CombinedOutput(); err != nil {
+		l.logf("screenshot %s: export: %v: %s", name, err, clip(string(out), 500))
+		return ""
+	}
+	shot := exec.CommandContext(ctx, l.cfg.Chromium, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,900", "--screenshot="+path, "file://"+page)
+	if out, err := shot.CombinedOutput(); err != nil {
+		l.logf("screenshot %s: chromium: %v: %s", name, err, clip(string(out), 500))
+		return ""
+	}
+	if _, err := os.Stat(path); err != nil {
+		l.logf("screenshot %s: chromium wrote nothing", name)
+		return ""
+	}
+	return name
+}
