@@ -8,8 +8,11 @@ Each round:
 
 1. **Round.** A `loop.round` event, carrying the proposer's tokens.
 2. **Proposer.** One chat call reads the charter, the last 3 owner prompts,
-   the signals (rejected missions with their reasons, the last gate result)
-   and the open missions, and answers with at most `-per-round` missions
+   the signals (rejected missions with their reasons, the last gate result,
+   the red checks of the store's doctor run in-process, and the last 8
+   failed or blocked scheduler attempts with their reasons), the open
+   missions and the integrated ones with their diffstats (which it must not
+   repeat), and answers with at most `-per-round` missions
    `{id, title, cause, why, file, goal}`. Each becomes a `loop.proposed` event
    whose `caused_by` is the signal it cites and whose `why` is its reason. A
    proposal the store refuses as a duplicate (HTTP 409 on the daemon) is

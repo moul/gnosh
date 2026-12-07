@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/autopilot"
@@ -86,7 +87,84 @@ func gather(s *swarm.Store) brief {
 		}
 		b.Signals = append(b.Signals, hint{Key: fmt.Sprintf("gate-%d", gate.Rev), Text: fmt.Sprintf("the last gate (mission %s) %s: %s", gate.Mission, verdict, clip(gate.Reason, 800)), Cause: autopilot.Cause{Node: "loop/" + gate.Mission, Event: gate.Rev}})
 	}
+	b.Signals = append(b.Signals, doctorHints(s)...)
+	b.Signals = append(b.Signals, attemptHints(s, maxAttemptHints)...)
 	return b
+}
+
+// maxAttemptHints is how many failed or blocked attempts the proposer reads.
+const maxAttemptHints = 8
+
+// doctorHints are the red checks of the store's doctor, run in-process.
+// The loop holds the store without a scheduler or a socket, so the checks
+// that need them stay silent rather than red.
+func doctorHints(s *swarm.Store) []hint {
+	_, head := s.Journal(^uint64(0), "", 0)
+	var out []hint
+	for _, c := range s.Doctor(&swarm.Insight{}).Checks {
+		if c.Status != swarm.Red {
+			continue
+		}
+		text := fmt.Sprintf("red doctor check %q: %s", c.Title, clip(c.Detail, 600))
+		if c.Fix != "" {
+			text += " (suggested fix: " + clip(c.Fix, 300) + ")"
+		}
+		out = append(out, hint{Key: "doctor-" + c.ID, Text: text, Cause: autopilot.Cause{Node: "doctor/" + c.ID, Event: head}})
+	}
+	return out
+}
+
+// attemptHints are the scheduler's last n failed attempts and blocked
+// todos, oldest first, each with its reason.
+func attemptHints(s *swarm.Store, n int) []hint {
+	type found struct {
+		rev uint64
+		h   hint
+	}
+	var all []found
+	attempts, _ := s.Attempts(swarm.AttemptFilter{})
+	for _, a := range attempts {
+		if a.Outcome != swarm.OutcomeFailed && a.Outcome != swarm.OutcomeTimedOut {
+			continue
+		}
+		reason := a.Error
+		if reason == "" {
+			reason = "no reason recorded"
+		}
+		key := fmt.Sprintf("attempt-%s/%s-%d", a.Mission, a.Action, a.N)
+		text := fmt.Sprintf("scheduler attempt %d of %s/%s %s: %s", a.N, a.Mission, a.Action, strings.ReplaceAll(a.Outcome, "_", " "), clip(reason, 500))
+		all = append(all, found{a.EndRev, hint{Key: key, Text: text, Cause: autopilot.Cause{Node: "attempt/" + a.Mission + "/" + a.Action, Event: a.EndRev}}})
+	}
+	// A blocked todo never started an attempt: its reason is on the
+	// journal entry that blocked it.
+	blockedAt := map[string]uint64{}
+	entries, _ := s.Journal(0, "", 0)
+	for _, e := range entries {
+		if e.Kind == swarm.JournalStatus && e.To == swarm.Blocked {
+			blockedAt[e.Mission+"/"+e.Action] = e.Rev
+		}
+	}
+	missions, _ := s.List()
+	for _, m := range missions {
+		for _, a := range m.Actions {
+			if a.Status != swarm.Blocked {
+				continue
+			}
+			reason := a.Error
+			if reason == "" {
+				reason = "no reason recorded"
+			}
+			rev := blockedAt[m.ID+"/"+a.ID]
+			all = append(all, found{rev, hint{Key: "blocked-" + m.ID + "/" + a.ID, Text: fmt.Sprintf("scheduler todo %s/%s is blocked: %s", m.ID, a.ID, clip(reason, 500)), Cause: autopilot.Cause{Node: "attempt/" + m.ID + "/" + a.ID, Event: rev}}})
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].rev < all[j].rev })
+	all = all[max(0, len(all)-n):]
+	out := make([]hint, len(all))
+	for i, f := range all {
+		out[i] = f.h
+	}
+	return out
 }
 
 // proposerSystem is the proposer's role.
@@ -112,6 +190,7 @@ func (b brief) prompt() string {
 		w.WriteString("\n")
 	}
 	w.WriteString("## Signals: cite one key as the cause of each mission\n")
+	w.WriteString("Red doctor checks (doctor-*) and failed or blocked scheduler attempts (attempt-*, blocked-*) are reliability problems: a mission that fixes their cause in the swarm code may cite them.\n")
 	for _, s := range b.Signals {
 		fmt.Fprintf(&w, "- [%s] %s\n", s.Key, s.Text)
 	}

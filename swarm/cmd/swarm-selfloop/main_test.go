@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gnosh-ai/gnosh/swarm/internal/swarm"
 )
@@ -223,6 +224,86 @@ func TestIntegratedWorkIsShownAndNotProposedAgain(t *testing.T) {
 	}
 	if _, ok := ev.Mission("m2-greet-v2"); ok {
 		t.Fatal("m2-greet-v2 was proposed")
+	}
+}
+
+// failing is an engine whose every session fails.
+type failing struct{}
+
+func (failing) Call(_ context.Context, verb string, j swarm.Job) (swarm.Report, error) {
+	r := swarm.Report{Key: j.Key, ID: "sess-" + j.Action, Status: swarm.Running}
+	if verb != "ensure" {
+		r.Status, r.Error = swarm.Failed, "exit status 2: go build failed"
+	}
+	return r, nil
+}
+
+func TestProposerReadsFailedAndBlockedAttemptsAndRedDoctorChecks(t *testing.T) {
+	h := newHarness(t, `{"missions":[{"id":"fix","title":"Explain build failures","cause":"attempt-build/compile-1","why":"the build attempt failed","file":"swarm/hello/hello.go","goal":"say hello"}]}`)
+	// A mission whose first todo fails and whose second is blocked by it.
+	s, err := openStore(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Create("build", swarm.Definition{Actions: []swarm.ActionSpec{
+		{ID: "compile", Kind: "gnosh", Prompt: "compile"},
+		{ID: "ship", Kind: "gnosh", Prompt: "ship", DependsOn: []string{"compile"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- (&swarm.Scheduler{Store: s, Engine: failing{}, Workers: 1, Poll: 5 * time.Millisecond, CallTimeout: time.Second}).Run(ctx)
+	}()
+	for {
+		m, err := s.Get("build")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Actions[0].Status == swarm.Failed && m.Actions[1].Status == swarm.Blocked {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the scheduler did not fail and block: %+v", m.Actions)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	s.Close()
+
+	if err := run(t.Context(), h.cfg); err != nil {
+		t.Fatal(err)
+	}
+	p := h.llm.proposer[0]
+	for _, want := range []string{
+		"[attempt-build/compile-1] scheduler attempt 1 of build/compile failed: exit status 2: go build failed",
+		"[blocked-build/ship] scheduler todo build/ship is blocked: prerequisite compile did not succeed",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("proposer prompt lacks %q:\n%s", want, p)
+		}
+	}
+	s = h.open(t)
+	ev := s.Evolution()
+	fix, ok := ev.Mission("m1-fix")
+	if !ok || fix.CausedBy == nil || fix.CausedBy.Node != "attempt/build/compile" || fix.CausedBy.Event == 0 {
+		t.Fatalf("the attempt is not the cause: %+v", fix)
+	}
+
+	// A red doctor check: the store directory lost its private mode.
+	dir := s.Dir()
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if got := gather(s).prompt(); !strings.Contains(got, `[doctor-data-dir] red doctor check "Data directory private": mode 750 (suggested fix: chmod 700`) {
+		t.Fatalf("the red doctor check is not in the prompt:\n%s", got)
+	}
+	os.Chmod(dir, 0o700)
+	if got := gather(s).prompt(); strings.Contains(got, "[doctor-") {
+		t.Fatalf("a green doctor still shows:\n%s", got)
 	}
 }
 
