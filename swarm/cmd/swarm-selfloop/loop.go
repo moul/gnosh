@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -153,12 +154,96 @@ func attemptHints(s *swarm.Store, n int) []hint {
 }
 
 // proposerSystem is the proposer's role.
-func proposerSystem(n int) string {
-	return fmt.Sprintf(`You are the proposer of a self-improvement loop for the swarm module of gnosh, written in Go, with a web console under swarm/console/assets.
-Propose at most %d missions. Each mission must be ONE small, safe edit to ONE existing file under swarm/, that keeps go vet and go test green.
+func proposerSystem(cfg config) string {
+	return fmt.Sprintf(`You are the proposer of a self-improvement loop for %s.
+Propose at most %d missions. Each mission must be ONE small, safe edit to ONE file under %s (an existing file, or a new one when the goal needs it), that keeps the gate (%s) green.
 Never repeat an open or an already integrated mission: the store refuses a known title, so propose something new.
 Answer with JSON only, no prose:
-{"missions":[{"id":"short-kebab-case-id","title":"imperative title","cause":"the key of the signal that motivates it","why":"why it matters","file":"swarm/path/to/file","goal":"what exactly to change"}]}`, n)
+{"missions":[{"id":"short-kebab-case-id","title":"imperative title","cause":"the key of the signal that motivates it","why":"why it matters","file":"%spath/to/file","goal":"what exactly to change"}]}`, cfg.Subject, cfg.PerRound, scopeLabel(cfg.Scope), cfg.gateLabel(), scopePrefix(cfg.Scope))
+}
+
+// scopePrefix is the path prefix of the files the loop may edit.
+func scopePrefix(scope string) string {
+	if scope == "." || scope == "" {
+		return ""
+	}
+	return strings.TrimSuffix(scope, "/") + "/"
+}
+
+func scopeLabel(scope string) string {
+	if p := scopePrefix(scope); p != "" {
+		return p
+	}
+	return "the repository"
+}
+
+// goal is one goal of the repository's .swarm/roadmap.json.
+type goal struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	DependsOn []string `json:"depends_on"`
+	Requires  []struct {
+		Objective string `json:"objective"`
+		Verify    string `json:"verify"`
+	} `json:"requires"`
+	Check string `json:"check"`
+}
+
+// maxGoalHints is how many roadmap goals the proposer reads.
+const maxGoalHints = 12
+
+// goalHints are the goals of .swarm/roadmap.json in the worktree that are
+// not done and whose dependencies are done or integrated, in roadmap
+// order, as candidate missions.
+func goalHints(wt string, done []swarm.LoopMission) []hint {
+	b, err := os.ReadFile(filepath.Join(wt, ".swarm", "roadmap.json"))
+	if err != nil {
+		return nil
+	}
+	var rm struct {
+		Done  []goal `json:"done"`
+		Goals []goal `json:"goals"`
+	}
+	if json.Unmarshal(b, &rm) != nil {
+		return nil
+	}
+	finished := map[string]bool{}
+	for _, g := range rm.Done {
+		finished[g.ID] = true
+	}
+	// A goal whose id a loop mission's id or title carries is done.
+	for _, m := range done {
+		for _, g := range rm.Goals {
+			if strings.Contains(m.ID, g.ID) || strings.Contains(strings.ToLower(m.Title), strings.ToLower(g.ID)) {
+				finished[g.ID] = true
+			}
+		}
+	}
+	var out []hint
+	for _, g := range rm.Goals {
+		if finished[g.ID] || g.ID == "" {
+			continue
+		}
+		ready := true
+		for _, d := range g.DependsOn {
+			ready = ready && finished[d]
+		}
+		if !ready {
+			continue
+		}
+		text := "roadmap goal: " + g.Title
+		for _, r := range g.Requires {
+			text += ". " + clip(r.Objective, 400) + " Verify: " + clip(r.Verify, 200)
+		}
+		if g.Check != "" {
+			text += " (check: " + clip(g.Check, 200) + ")"
+		}
+		out = append(out, hint{Key: "goal-" + g.ID, Text: text, Cause: autopilot.Cause{Node: "roadmap/" + g.ID}})
+		if len(out) == maxGoalHints {
+			break
+		}
+	}
+	return out
 }
 
 // prompt renders the proposer's user message.
@@ -197,7 +282,7 @@ func (b brief) prompt() string {
 		}
 	}
 	if len(b.Files) > 0 {
-		w.WriteString("\n## Files under swarm/\n")
+		w.WriteString("\n## Files\n")
 		w.WriteString(strings.Join(b.Files, "\n"))
 		w.WriteString("\n")
 	}
@@ -258,9 +343,13 @@ func (l *loop) emit(typ string, ev swarm.LoopEvent, origin autopilot.Origin) err
 	return l.be.AppendLoop(l.ctx, swarm.LoopEventIn{Type: typ, Origin: origin, LoopEvent: ev})
 }
 
-// files lists the tracked files under swarm/ in the worktree.
+// files lists the tracked files of the scope in the worktree.
 func (l *loop) files(ctx context.Context) []string {
-	out, err := git(ctx, l.wt, "ls-files", "--", "swarm")
+	scope := l.cfg.Scope
+	if scope == "" {
+		scope = "."
+	}
+	out, err := git(ctx, l.wt, "ls-files", "--", scope)
 	if err != nil || out == "" {
 		return nil
 	}
@@ -286,8 +375,9 @@ func (l *loop) round(ctx context.Context) error {
 	}
 	n := ev.Counters.Rounds + 1
 	b.Files = l.files(ctx)
+	b.Signals = append(b.Signals, goalHints(l.wt, b.Done)...)
 	before := l.capture(ctx, fmt.Sprintf("r%d-before.png", n))
-	text, tokens, err := l.llm.chat(ctx, proposerSystem(l.cfg.PerRound), b.prompt())
+	text, tokens, err := l.llm.chat(ctx, proposerSystem(l.cfg), b.prompt())
 	var out struct {
 		Missions []proposal `json:"missions"`
 	}
@@ -364,20 +454,38 @@ type edit struct {
 	Replace string `json:"replace"`
 }
 
-const editorSystem = `You are the editor of a self-improvement loop for the swarm module of gnosh (Go). Turn the mission into ONE search and replace edit of the given file.
-The search text must be copied exactly from the file, including whitespace, and must occur exactly once. Keep the edit small, and keep go vet and go test green.
-Answer with JSON only: {"file":"swarm/path","search":"exact text","replace":"new text"}`
+func editorSystem(cfg config) string {
+	return fmt.Sprintf(`You are the editor of a self-improvement loop for %s. Turn the mission into ONE search and replace edit of the given file.
+The search text must be copied exactly from the file, including whitespace, and must occur exactly once. Keep the edit small, and keep the gate (%s) green.
+When the file does not exist yet, leave search empty and put the whole new file in replace.
+Answer with JSON only: {"file":"%spath","search":"exact text","replace":"new text"}`, cfg.Subject, cfg.gateLabel(), scopePrefix(cfg.Scope))
+}
 
-const reviewerSystem = `You are the reviewer of a self-improvement loop for the swarm module of gnosh (Go). Read the mission and its diff. Accept only a correct, safe change that does what the mission says.
-Answer with JSON only: {"verdict":"accept or reject","reason":"one or two sentences"}`
+func reviewerSystem(cfg config) string {
+	return fmt.Sprintf(`You are the reviewer of a self-improvement loop for %s. Read the mission and its diff. Accept only a correct, safe change that does what the mission says.
+Answer with JSON only: {"verdict":"accept or reject","reason":"one or two sentences"}`, cfg.Subject)
+}
 
-// swarmPath validates a file the model named: relative, under swarm/.
-func swarmPath(file string) (string, bool) {
+// scopedPath validates a file the model named: relative, inside the repo,
+// under the scope.
+func scopedPath(scope, file string) (string, bool) {
 	f := filepath.ToSlash(filepath.Clean(strings.TrimSpace(file)))
-	if f == "" || filepath.IsAbs(f) || strings.Contains(f, "..") || !strings.HasPrefix(f, "swarm/") {
+	if f == "" || f == "." || filepath.IsAbs(f) || strings.Contains(f, "..") || strings.HasPrefix(f, ".git/") || !strings.HasPrefix(f, scopePrefix(scope)) {
 		return "", false
 	}
 	return f, true
+}
+
+// revert drops every uncommitted change of the worktree, new files
+// included, even when the run's context is done. Ignored files stay.
+func (l *loop) revert() error {
+	ctx := context.Background()
+	for _, args := range [][]string{{"reset", "-q"}, {"checkout", "--", "."}, {"clean", "-fdq"}} {
+		if _, err := git(ctx, l.wt, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // mission runs, gates, reviews and integrates or rejects one proposed
@@ -388,27 +496,40 @@ func (l *loop) mission(ctx context.Context, round int, id string, p proposal) (b
 		return l.emit(typ, ev, autopilot.Origin{})
 	}
 	reject := func(reason string) (bool, error) {
-		if _, err := git(ctx, l.wt, "checkout", "--", "."); err != nil {
+		if err := l.revert(); err != nil {
 			return false, err
 		}
 		l.logf("round %d: %s rejected: %s", round, id, reason)
 		return false, step(swarm.LoopRejected, swarm.LoopEvent{Reason: reason})
 	}
-	file, ok := swarmPath(p.File)
+	where := scopeLabel(l.cfg.Scope)
+	file, ok := scopedPath(l.cfg.Scope, p.File)
 	var content []byte
+	exists := false
 	if ok {
-		var err error
-		if content, err = os.ReadFile(filepath.Join(l.wt, file)); err != nil {
+		info, err := os.Stat(filepath.Join(l.wt, file))
+		switch {
+		case err == nil && info.Mode().IsRegular():
+			if content, err = os.ReadFile(filepath.Join(l.wt, file)); err != nil {
+				ok = false
+			}
+			exists = true
+		case errors.Is(err, os.ErrNotExist):
+		default:
 			ok = false
 		}
 	}
 	if !ok {
-		return reject(fmt.Sprintf("the proposed file %q is not an existing file under swarm/", p.File))
+		return reject(fmt.Sprintf("the proposed file %q is not a file under %s", p.File, where))
 	}
 
-	// Run: one search and replace edit.
-	user := fmt.Sprintf("## Mission\nTitle: %s\nWhy: %s\nGoal: %s\n\n## File %s\n```\n%s\n```\n", p.Title, p.Why, p.Goal, file, clip(string(content), 48<<10))
-	text, tokens, err := l.llm.chat(ctx, editorSystem, user)
+	// Run: one search and replace edit, or a new file.
+	shown := "```\n" + clip(string(content), 48<<10) + "\n```"
+	if !exists {
+		shown = "The file does not exist yet: create it."
+	}
+	user := fmt.Sprintf("## Mission\nTitle: %s\nWhy: %s\nGoal: %s\n\n## File %s\n%s\n", p.Title, p.Why, p.Goal, file, shown)
+	text, tokens, err := l.llm.chat(ctx, editorSystem(l.cfg), user)
 	var e edit
 	if err == nil {
 		err = decodeJSON(text, &e)
@@ -422,33 +543,46 @@ func (l *loop) mission(ctx context.Context, round int, id string, p proposal) (b
 		}
 		return reject("the run produced no edit: " + err.Error())
 	}
-	target, ok := swarmPath(e.File)
+	target, ok := scopedPath(l.cfg.Scope, e.File)
 	if !ok {
-		return reject(fmt.Sprintf("the edit names %q, not a file under swarm/", e.File))
+		return reject(fmt.Sprintf("the edit names %q, not a file under %s", e.File, where))
 	}
 	path := filepath.Join(l.wt, target)
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	switch {
+	case errors.Is(err, os.ErrNotExist) && e.Search == "" && strings.TrimSpace(e.Replace) != "":
+		// A new file.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return false, err
+		}
+		if err := os.WriteFile(path, []byte(e.Replace), 0o644); err != nil {
+			return false, err
+		}
+	case err != nil || !info.Mode().IsRegular():
 		return reject(fmt.Sprintf("the edit names %s, which does not exist", target))
+	default:
+		orig, err := os.ReadFile(path)
+		if err != nil {
+			return false, err
+		}
+		if e.Search == "" || e.Search == e.Replace {
+			return reject("the edit is empty or changes nothing")
+		}
+		if c := strings.Count(string(orig), e.Search); c != 1 {
+			return reject(fmt.Sprintf("the search text matches %d times in %s, not exactly once", c, target))
+		}
+		if err := os.WriteFile(path, []byte(strings.Replace(string(orig), e.Search, e.Replace, 1)), info.Mode().Perm()); err != nil {
+			return false, err
+		}
 	}
-	orig, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	if e.Search == "" || e.Search == e.Replace {
-		return reject("the edit is empty or changes nothing")
-	}
-	if c := strings.Count(string(orig), e.Search); c != 1 {
-		return reject(fmt.Sprintf("the search text matches %d times in %s, not exactly once", c, target))
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(orig), e.Search, e.Replace, 1)), info.Mode().Perm()); err != nil {
+	if _, err := git(ctx, l.wt, "add", "-N", "--", target); err != nil {
 		return false, err
 	}
 
 	// Gate.
-	pass, detail := l.cfg.Gate(ctx, filepath.Join(l.wt, "swarm"))
+	pass, detail := l.cfg.Gate(ctx, l.wt)
 	if ctx.Err() != nil {
-		git(context.Background(), l.wt, "checkout", "--", ".")
+		l.revert()
 		return false, ctx.Err()
 	}
 	if err := step(swarm.LoopGate, swarm.LoopEvent{Pass: &pass, Reason: detail}); err != nil {
@@ -465,7 +599,7 @@ func (l *loop) mission(ctx context.Context, round int, id string, p proposal) (b
 		gateLine = "failed: " + clip(detail, 2000)
 	}
 	user = fmt.Sprintf("## Mission\nTitle: %s\nWhy: %s\nGoal: %s\n\n## Gate\n%s\n\n## Diff\n```diff\n%s\n```\n", p.Title, p.Why, p.Goal, gateLine, clip(diff, 24<<10))
-	text, tokens, err = l.llm.chat(ctx, reviewerSystem, user)
+	text, tokens, err = l.llm.chat(ctx, reviewerSystem(l.cfg), user)
 	var verdict struct {
 		Verdict string `json:"verdict"`
 		Reason  string `json:"reason"`
@@ -483,7 +617,7 @@ func (l *loop) mission(ctx context.Context, round int, id string, p proposal) (b
 	}
 	switch {
 	case ctx.Err() != nil:
-		git(context.Background(), l.wt, "checkout", "--", ".")
+		l.revert()
 		return false, ctx.Err()
 	case !pass:
 		return reject("the gate failed: " + clip(detail, 3000))

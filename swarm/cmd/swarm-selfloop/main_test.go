@@ -44,6 +44,8 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.proposer = append(f.proposer, user)
 		answer = f.proposals[min(f.round, len(f.proposals)-1)]
 		f.round++
+	case strings.Contains(system, "editor") && strings.Contains(user, "Add tips"):
+		answer = `{"file":"gno.land/r/wiki/tip.gno","search":"","replace":"package wiki\n\nfunc Tip() {}\n"}`
 	case strings.Contains(system, "editor") && strings.Contains(user, "Greet louder"):
 		answer = "<think>easy</think>```json\n{\"file\":\"swarm/hello/hello.go\",\"search\":\"\\\"hi\\\"\",\"replace\":\"\\\"hello\\\"\"}\n```"
 	case strings.Contains(system, "editor"):
@@ -181,7 +183,7 @@ func TestRoundProposesRunsGatesReviewsAndIntegrates(t *testing.T) {
 
 func TestEditorRejectionRevertsAndFeedsTheNextRound(t *testing.T) {
 	h := newHarness(t,
-		`{"missions":[{"id":"broken","title":"Rename nothing","cause":"charter","why":"bad","file":"swarm/hello/hello.go","goal":"x"},{"id":"missing","title":"Edit a ghost","cause":"charter","why":"bad","file":"swarm/ghost.go","goal":"x"}]}`,
+		`{"missions":[{"id":"broken","title":"Rename nothing","cause":"charter","why":"bad","file":"swarm/hello/hello.go","goal":"x"},{"id":"missing","title":"Edit a ghost","cause":"charter","why":"bad","file":"cmd/ghost.go","goal":"x"}]}`,
 		`[]`)
 	h.cfg.Rounds = 2
 	if err := run(t.Context(), h.cfg); err != nil {
@@ -191,7 +193,7 @@ func TestEditorRejectionRevertsAndFeedsTheNextRound(t *testing.T) {
 		t.Fatalf("%d proposer calls", len(h.llm.proposer))
 	}
 	second := h.llm.proposer[1]
-	for _, want := range []string{"[rejected-m1-broken]", "matches 0 times", "[rejected-m1-missing]", "not an existing file"} {
+	for _, want := range []string{"[rejected-m1-broken]", "matches 0 times", "[rejected-m1-missing]", `"cmd/ghost.go" is not a file under swarm/`} {
 		if !strings.Contains(second, want) {
 			t.Fatalf("second proposer prompt lacks %q:\n%s", want, second)
 		}
@@ -318,7 +320,12 @@ func TestDecodeJSONAndMissionID(t *testing.T) {
 	if got := missionID(1, "", "  "); got != "m1-mission" {
 		t.Fatal(got)
 	}
-	if _, ok := swarmPath("swarm/../etc/passwd"); ok {
-		t.Fatal("escaping path accepted")
+	for _, bad := range [][2]string{{"swarm", "swarm/../etc/passwd"}, {"swarm", "cmd/x.go"}, {".", "../x"}, {".", ".git/config"}, {".", "/etc/passwd"}} {
+		if _, ok := scopedPath(bad[0], bad[1]); ok {
+			t.Fatalf("%q accepted in scope %q", bad[1], bad[0])
+		}
+	}
+	if f, ok := scopedPath(".", "gno.land/r/w/x.gno"); !ok || f != "gno.land/r/w/x.gno" {
+		t.Fatal("a repo path refused in scope .")
 	}
 }

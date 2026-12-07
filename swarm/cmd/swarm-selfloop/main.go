@@ -32,6 +32,7 @@ import (
 
 const (
 	defaultTitle   = "Dogfood: the swarm improves itself"
+	defaultSubject = "the swarm module of gnosh, written in Go, with a web console under swarm/console/assets"
 	defaultCharter = "Improve the swarm console and the reliability of the swarm: make what the console shows true, clear and actionable, and make failures visible and recoverable. Prefer small, safe, testable edits."
 )
 
@@ -46,10 +47,24 @@ type config struct {
 	LLM, Model, Key      string
 	Chromium, Prompt     string
 	Rounds, PerRound     int
-	// Gate runs the checks in dir (the worktree's swarm directory); nil
-	// runs go vet and go test.
+	// GateCmd is a shell command run at the worktree root; empty runs go
+	// vet and go test in the scope.
+	GateCmd     string
+	CharterFile string // posted as the charter when the project has none
+	Scope       string // the directory the loop may edit; "." is the whole repo
+	Subject     string // what the repository is, for the models
+	// Gate runs the checks with the worktree root as dir; nil is built
+	// from GateCmd.
 	Gate func(ctx context.Context, dir string) (bool, string)
 	Log  io.Writer
+}
+
+// gateLabel names the gate for the models.
+func (c config) gateLabel() string {
+	if c.GateCmd != "" {
+		return c.GateCmd
+	}
+	return "go vet and go test"
 }
 
 func main() {
@@ -69,6 +84,10 @@ func main() {
 	flag.IntVar(&cfg.PerRound, "per-round", 2, "most missions proposed per round")
 	flag.StringVar(&cfg.Chromium, "chromium", "", "headless chromium for before and after screenshots (empty disables them)")
 	flag.StringVar(&cfg.Prompt, "prompt", "", "if set, recorded as an owner prompt before round 1")
+	flag.StringVar(&cfg.GateCmd, "gate", "", "gate command run by sh at the worktree root, e.g. \"make gate\" (default: go vet and go test in the scope)")
+	flag.StringVar(&cfg.CharterFile, "charter", "", "file posted as the charter when the project has none (default: the built-in dogfood charter)")
+	flag.StringVar(&cfg.Scope, "scope", "swarm", "directory of the repo the loop may edit; \".\" is the whole repo")
+	flag.StringVar(&cfg.Subject, "subject", defaultSubject, "what the repository is, told to the proposer, editor and reviewer")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "swarm-selfloop: unexpected argument %q\n", flag.Arg(0))
@@ -100,18 +119,34 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
+	if cfg.Scope == "" {
+		cfg.Scope = "swarm"
+	}
+	if cfg.Subject == "" {
+		cfg.Subject = defaultSubject
+	}
 	if cfg.Gate == nil {
-		cfg.Gate = goGate
+		cfg.Gate = shellGate(cfg.GateCmd, cfg.Scope)
 	}
 	if cfg.Title == "" {
 		cfg.Title = defaultTitle
+	}
+	charter := defaultCharter
+	if cfg.CharterFile != "" {
+		b, err := os.ReadFile(cfg.CharterFile)
+		if err != nil {
+			return fmt.Errorf("-charter: %w", err)
+		}
+		if charter = strings.TrimSpace(string(b)); charter == "" {
+			return errors.New("-charter file is empty")
+		}
 	}
 	be, err := openBackend(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer be.Close()
-	wt, err := ensureWorktree(ctx, cfg.Repo, cfg.Worktree)
+	wt, err := ensureWorktree(ctx, cfg.Repo, cfg.Worktree, cfg.Scope)
 	if err != nil {
 		return err
 	}
@@ -121,7 +156,7 @@ func run(ctx context.Context, cfg config) error {
 		return err
 	}
 	if ev.Directives.Charter == nil {
-		if err := be.AddDirective(ctx, "charter", defaultCharter); err != nil {
+		if err := be.AddDirective(ctx, "charter", charter); err != nil {
 			return err
 		}
 	}
@@ -186,7 +221,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // ensureWorktree returns the absolute path of the integration worktree,
 // adding it from the repo HEAD if absent. It must be on branch integration
 // and clean.
-func ensureWorktree(ctx context.Context, repo, path string) (string, error) {
+func ensureWorktree(ctx context.Context, repo, path, scope string) (string, error) {
 	repo, err := filepath.Abs(repo)
 	if err != nil {
 		return "", err
@@ -215,10 +250,29 @@ func ensureWorktree(ctx context.Context, repo, path string) (string, error) {
 	if status != "" {
 		return "", fmt.Errorf("worktree %s has uncommitted changes", path)
 	}
-	if _, err := os.Stat(filepath.Join(path, "swarm")); err != nil {
-		return "", fmt.Errorf("worktree %s has no swarm directory: %w", path, err)
+	if _, err := os.Stat(filepath.Join(path, scope)); err != nil {
+		return "", fmt.Errorf("worktree %s has no %s directory: %w", path, scope, err)
 	}
 	return path, nil
+}
+
+// shellGate runs command with sh at the worktree root, or go vet and go
+// test in the scope when command is empty.
+func shellGate(command, scope string) func(context.Context, string) (bool, string) {
+	if command == "" {
+		return func(ctx context.Context, root string) (bool, string) {
+			return goGate(ctx, filepath.Join(root, scope))
+		}
+	}
+	return func(ctx context.Context, root string) (bool, string) {
+		cmd := exec.CommandContext(ctx, "sh", "-c", command)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return false, command + " failed: " + tail(string(out), 3000)
+		}
+		return true, command + " passed"
+	}
 }
 
 // goGate runs go vet and go test in dir.
